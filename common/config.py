@@ -1,0 +1,33 @@
+"""Settings come from environment variables with localhost defaults.
+
+Run a job on your machine and it talks to the Compose services through their published ports;
+run it inside Compose and docker-compose.yml points the same variables at the service names.
+"""
+
+import os
+
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:9000")
+AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID", "rustfsadmin")
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "rustfsadmin")
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+
+BRONZE_BUCKET = os.getenv("BRONZE_BUCKET", "bronze")
+SILVER_BUCKET = os.getenv("SILVER_BUCKET", "silver")
+
+POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
+POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
+POSTGRES_DB = os.getenv("POSTGRES_DB", "statcast")
+POSTGRES_USER = os.getenv("POSTGRES_USER", "statcast")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "statcast")
+
+SEASON = int(os.getenv("MLB_SEASON", "2026"))
+
+# Identifies this client to MLB and Baseball Savant without any personal details.
+USER_AGENT = os.getenv("HTTP_USER_AGENT", "statcast-batch-loader/0.1 (educational data pipeline; python-requests)")
+
+
+def postgres_conninfo() -> str:
+    return (
+        f"host={POSTGRES_HOST} port={POSTGRES_PORT} dbname={POSTGRES_DB} "
+        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD}"
+    )
