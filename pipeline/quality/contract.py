@@ -26,9 +26,9 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from quality.results import ERROR, FAIL, PASS, WARN, WARNED, CheckResult
+from pipeline.quality.results import ERROR, FAIL, PASS, WARN, WARNED, CheckResult
 
-CONTRACT_PATH = Path(__file__).resolve().parent.parent / "contracts" / "statcast_csv.yml"
+CONTRACT_PATH = Path(__file__).resolve().parent / "contracts" / "statcast_csv.yml"
 TYPES = ("int", "float", "str", "date")
 
 INT_PATTERN = r"-?\d+"

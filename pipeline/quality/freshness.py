@@ -26,7 +26,7 @@ two -> fail. dbt: max(loaded_at) older than 36 h (one missed daily run) warns, 6
 from datetime import date, timedelta
 from pathlib import Path
 
-from quality.results import ERROR, FAIL, PASS, SKIP, WARNED, CheckResult
+from pipeline.quality.results import ERROR, FAIL, PASS, SKIP, WARNED, CheckResult
 
 GRACE_DAYS = 3
 LOAD_EXPECTED_WITHIN_DAYS = 2

@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Pipeline scripts are run as `python extract/extract_statcast.py`, not installed; let tests import them from the repo root.
+# The pipeline package runs as `python -m pipeline.extract.extract_statcast`, not installed; tests import it from the
+# repo root.
 pythonpath = ["."]
 
 [tool.ruff]

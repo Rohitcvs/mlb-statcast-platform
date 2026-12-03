@@ -1,4 +1,4 @@
-from common.http import Pacer
+from pipeline.common.http import Pacer
 
 
 def test_pacer_spaces_requests_by_interval():

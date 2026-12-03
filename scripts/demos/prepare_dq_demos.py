@@ -1,6 +1,6 @@
-"""Build broken COPIES of real Bronze files for the data-quality failure demos (demos/dq_failure_demos.sh).
+"""Build broken COPIES of real Bronze files for the data-quality failure demos (scripts/demos/dq_failure_demos.sh).
 
-    python demos/prepare_dq_demos.py
+    python scripts/demos/prepare_dq_demos.py
 
 Reads real Bronze (never writes to it) and writes to the demo buckets only:
     demo-bronze/statcast/game_date=2026-06-10/  a required column renamed (at_bat_number -> at_bat_num)
@@ -16,7 +16,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from common import config, storage
+from pipeline.common import config, storage
 
 SOURCE = "bronze"
 TARGET, TARGET_SILVER = "demo-bronze", "demo-silver"

@@ -1,9 +1,9 @@
 # Data contract: the Baseball Savant Statcast search CSV (type=details), one file per game date in Bronze
-# (s3://bronze/statcast/game_date=YYYY-MM-DD/statcast.csv). quality/contract.py checks every file against it
+# (s3://bronze/statcast/game_date=YYYY-MM-DD/statcast.csv). pipeline/quality/contract.py checks every file against it
 # BEFORE Silver is built.
 #
 # A contract describes the SHAPE of the data: which columns exist, their types, whether they may be empty and
-# which values a column can hold by definition. Row-level quality rules (transform/quality_rules.py) judge the
+# which values a column can hold by definition. Row-level quality rules (pipeline/transform/quality_rules.py) judge the
 # VALUES in each row ("is 140 mph plausible?"). The contract is checked once per file and can stop the whole
 # file; a rule is checked per row and can only quarantine or flag that row.
 #

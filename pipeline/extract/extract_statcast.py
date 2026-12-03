@@ -1,7 +1,7 @@
 """Extract: MLB schedule + one Baseball Savant CSV per game date -> Bronze (raw, unchanged).
 
-    python extract/extract_statcast.py                                  # incremental (watermark + lookback)
-    python extract/extract_statcast.py --start-date 2026-03-25 --end-date 2026-03-31   # backfill
+    python -m pipeline.extract.extract_statcast                                  # incremental (watermark + lookback)
+    python -m pipeline.extract.extract_statcast --start-date 2026-03-25 --end-date 2026-03-31   # backfill
 
 Bronze layout (Hive-style partitions):
     s3://bronze/schedule/season=2026/schedule.json
@@ -17,10 +17,10 @@ import logging
 from datetime import date, datetime, timezone
 from urllib.parse import urlencode
 
-from common import config, storage
-from common.dates import date_range, incremental_window, next_watermark, parse_date
-from common.http import Pacer, get, polite_session
-from common.schedule import SCHEDULE_URL, game_dates
+from pipeline.common import config, storage
+from pipeline.common.dates import date_range, incremental_window, next_watermark, parse_date
+from pipeline.common.http import Pacer, get, polite_session
+from pipeline.common.schedule import SCHEDULE_URL, game_dates
 
 log = logging.getLogger("extract")
 

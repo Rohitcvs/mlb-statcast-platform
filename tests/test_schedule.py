@@ -1,6 +1,6 @@
 from datetime import date
 
-from common.schedule import game_dates, played_games, season_dates
+from pipeline.common.schedule import game_dates, played_games, season_dates
 
 
 def game(pk, day, state="Final", detailed="Final", venue="T-Mobile Park"):

@@ -1,15 +1,18 @@
 """Transform: Bronze CSV -> typed, deduplicated, validated Silver Parquet (+ quarantine).
 
-Before anything is built, each Bronze file is checked against its data contract (contracts/statcast_csv.yml,
-quality/contract.py). Partition-level isolation: a file that breaks it (a required column missing, renamed or
-retyped) is isolated, the other days carry on. For an isolated day no Silver is written, the reason is written
-to s3://silver/_quarantine/game_date=.../contract_violation.json, the day is listed under "blocked" in the run
-manifest (so load never sees it and Gold keeps the last good version), and its FAIL goes to dq.check_results,
-where the final `dq all` gate turns it into a failed pipeline run. Row-level data-quality rules, thresholds and
-severities are in transform/quality_rules.py. The observed schema per day goes to dq.schema_snapshots.
+Before anything is built, each Bronze file is checked against its data contract
+(pipeline/quality/contracts/statcast_csv.yml, pipeline/quality/contract.py). Partition-level isolation: a file
+that breaks it (a required column missing, renamed or retyped) is isolated, the other days carry on. For an
+isolated day:
+- no Silver is written, and Gold keeps the last good version;
+- the reason is written to s3://silver/_quarantine/game_date=.../contract_violation.json;
+- the day is listed under "blocked" in the run manifest, so load never sees it;
+- its FAIL goes to dq.check_results, where the final `dq all` gate turns it into a failed pipeline run.
+Row-level data-quality rules, thresholds and severities are in pipeline/transform/quality_rules.py. The observed
+schema per day goes to dq.schema_snapshots.
 
-    python transform/build_silver.py                                    # dates from the last extract run
-    python transform/build_silver.py --start-date 2026-03-25 --end-date 2026-03-31
+    python -m pipeline.transform.build_silver                           # dates from the last extract run
+    python -m pipeline.transform.build_silver --start-date 2026-03-25 --end-date 2026-03-31
 
 Silver layout:
     s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet       kept rows + `qc_flags` (WARN rules), one per day
@@ -34,17 +37,18 @@ import pandas as pd
 import psycopg
 import pyarrow as pa
 
-from common import config, storage
-from common.dates import date_range, parse_date
-from load.migrate import migrate
-from quality import contract as data_contract
-from quality.results import PASS, WARNED, CheckResult, new_run_id, record, write_schema_snapshot
-from transform.quality_rules import ERROR, NATURAL_KEY, RULES, WARN, rule_name, severity, violations
+from pipeline.common import config, storage
+from pipeline.common.dates import date_range, parse_date
+from pipeline.load.migrate import migrate
+from pipeline.quality import contract as data_contract
+from pipeline.quality.results import PASS, WARNED, CheckResult, new_run_id, record, write_schema_snapshot
+from pipeline.transform.quality_rules import ERROR, NATURAL_KEY, RULES, WARN, rule_name, severity, violations
 
 log = logging.getLogger("transform")
 
-# The curated Silver columns and their types come from the data contract (contracts/statcast_csv.yml), so the
-# Bronze check and the Silver typing can never disagree. Names are the CSV export headers.
+# The curated Silver columns and their types come from the data contract
+# (pipeline/quality/contracts/statcast_csv.yml), so the Bronze check and the Silver typing can never disagree.
+# Names are the CSV export headers.
 CONTRACT = data_contract.load_contract()
 COLUMNS: dict[str, str] = {c.name: c.type for c in CONTRACT.columns}
 REQUIRED = frozenset(c.name for c in CONTRACT.columns if c.required)

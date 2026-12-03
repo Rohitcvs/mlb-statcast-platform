@@ -1,7 +1,7 @@
 """Load: Silver Parquet -> Gold star schema in PostgreSQL (idempotent upserts).
 
-    python load/load_postgres.py                                        # dates from the last transform run
-    python load/load_postgres.py --start-date 2026-03-25 --end-date 2026-03-31
+    python -m pipeline.load.load_postgres                                        # dates from the last transform run
+    python -m pipeline.load.load_postgres --start-date 2026-03-25 --end-date 2026-03-31
 
 Per game date, in one transaction:
     1. COPY the day's Silver rows into a temporary staging table (fast bulk path)
@@ -25,11 +25,11 @@ import pandas as pd
 import psycopg
 from psycopg import sql
 
-from common import config, storage
-from common.dates import date_range, parse_date
-from common.http import Pacer, get, polite_session
-from common.schedule import played_games
-from load.migrate import migrate
+from pipeline.common import config, storage
+from pipeline.common.dates import date_range, parse_date
+from pipeline.common.http import Pacer, get, polite_session
+from pipeline.common.schedule import played_games
+from pipeline.load.migrate import migrate
 
 log = logging.getLogger("load")
 

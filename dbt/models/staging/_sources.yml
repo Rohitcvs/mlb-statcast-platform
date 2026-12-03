@@ -4,10 +4,10 @@ sources:
   - name: gold
     description: >
       The Phase 1 warehouse: Statcast pitches loaded from Baseball Savant through Bronze/Silver into a
-      PostgreSQL star schema by load/load_postgres.py. dbt only reads these tables; it never writes to gold.
+      PostgreSQL star schema by pipeline/load/load_postgres.py. dbt only reads these tables; it never writes to gold.
     schema: gold
     # Source freshness: how old is the newest load? Checked by `dbt source freshness`, which compares
-    # max(loaded_at_field) with the database clock. Run it through `quality/run_checks.py freshness`, which only
+    # max(loaded_at_field) with the database clock. Run it through `pipeline/quality/run_checks.py freshness`, which only
     # calls dbt in season (an October-March failure would be noise). The pipeline runs daily: one missed run
     # (36 h) warns, two (60 h) is an error.
     config:

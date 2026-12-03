@@ -49,8 +49,8 @@ jobs:
           POSTGRES_USER: statcast
           POSTGRES_PASSWORD: statcast
         run: |
-          python load/migrate.py
-          python load/migrate.py 2>&1 | tee rerun.log
+          python -m pipeline.load.migrate
+          python -m pipeline.load.migrate 2>&1 | tee rerun.log
           grep -q "Schema is up to date" rerun.log
       - name: Unit and integration tests (pytest)
         run: pytest -v
@@ -98,7 +98,7 @@ jobs:
         working-directory: dbt
         run: dbt build
       - name: Record the dbt results in dq.check_results
-        run: python quality/run_checks.py dbt-results --dbt-target dbt/target
+        run: python -m pipeline.quality.run_checks dbt-results --dbt-target dbt/target
       - name: dbt source freshness (the fixture was just loaded, so it must pass)
         working-directory: dbt
         run: dbt source freshness

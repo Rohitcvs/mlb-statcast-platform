@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from extract.extract_statcast import RUN_MANIFEST_KEY, WATERMARK_KEY, run, savant_csv_url, validate_day_csv
+from pipeline.extract.extract_statcast import RUN_MANIFEST_KEY, WATERMARK_KEY, run, savant_csv_url, validate_day_csv
 from tests.conftest import FakeSession
 
 HEADER = "pitch_type,game_date,pitcher,batter,game_pk,at_bat_number,pitch_number\n"
@@ -50,7 +50,7 @@ def test_validate_rejects_bad_responses(body, message):
 
 
 def test_validate_rejects_a_truncated_export(monkeypatch):
-    monkeypatch.setattr("extract.extract_statcast.SAVANT_ROW_CAP", 3)
+    monkeypatch.setattr("pipeline.extract.extract_statcast.SAVANT_ROW_CAP", 3)
     with pytest.raises(ValueError, match="truncated"):
         validate_day_csv(csv_for("2026-04-01", 3), date(2026, 4, 1))
 

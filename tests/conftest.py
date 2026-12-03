@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from botocore.exceptions import ClientError
 
-from transform.build_silver import COLUMNS
+from pipeline.transform.build_silver import COLUMNS
 
 GOOD_PITCH = {
     "game_pk": "823001",

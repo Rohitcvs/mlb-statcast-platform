@@ -13,7 +13,7 @@ One result per check per game date (the schedule's official date); the games beh
 are listed in `details`.
 
 Thresholds were measured on the 2025 regular season (2,430 games, 184 dates) and validated out of sample on
-2026: no 2026 game or day falls outside them (validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
+2026: no 2026 game or day falls outside them (scripts/validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
 reproduces both). Tukey's outer fences (Q1 - 3 x IQR, Q3 + 3 x IQR) mark "far out" values without assuming a
 bell curve, so every warning is worth a look.
 """
@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from datetime import date
 from math import sqrt
 
-from common.schedule import ScheduledGame
-from quality.results import ERROR, FAIL, PASS, WARN, WARNED, CheckResult
+from pipeline.common.schedule import ScheduledGame
+from pipeline.quality.results import ERROR, FAIL, PASS, WARN, WARNED, CheckResult
 
 # Per game: pitches / innings played. Rain-shortened (6-inning) and extra-inning (13-inning) games are real, so
 # raw pitch counts (2025: 175-459) can't be judged without knowing the game's length. Per inning played

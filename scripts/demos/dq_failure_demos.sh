@@ -2,7 +2,7 @@
 # Data-quality failure demos, run for real on COPIES: demo-bronze / demo-silver buckets and a statcast_demo
 # database. Real Bronze, Silver and Gold are never written. Everything demo-only is deleted at the end.
 #
-#   bash demos/dq_failure_demos.sh            # KEEP_DEMO=1 to keep the demo database and buckets afterwards
+#   bash scripts/demos/dq_failure_demos.sh            # KEEP_DEMO=1 to keep the demo database and buckets afterwards
 #
 # 1-3. One pipeline run (transform -> load -> dq all) over three broken copies of real days:
 #      a required column renamed (isolated: skipped, nothing loaded), a new column (WARN, loads), and 70% of a
@@ -20,7 +20,7 @@ section() { printf '\n========== %s ==========\n' "$1"; }
 section "Setup: fresh statcast_demo database and demo buckets"
 docker compose exec -T postgres psql -U statcast -d statcast -q -c "DROP DATABASE IF EXISTS statcast_demo" \
   -c "CREATE DATABASE statcast_demo"
-docker compose run --rm -T --entrypoint python -v "$HERE/demos:/app/demos" extract demos/prepare_dq_demos.py
+docker compose run --rm -T --entrypoint python -v "$HERE/scripts:/app/scripts" extract scripts/demos/prepare_dq_demos.py
 
 section "Demos 1-3: one pipeline run, transform && load && dq all, over 2026-06-10..12"
 docker compose run --rm -T "${DEMO_ENV[@]}" transform \
@@ -30,7 +30,7 @@ pipeline_exit=$?
 echo "PIPELINE EXIT CODE: $pipeline_exit (transform and load exited 0; dq all, the final gate, decides)"
 echo "Transform manifest and the isolation record:"
 docker compose run --rm -T --entrypoint python "${DEMO_ENV[@]}" extract -c "
-from common import storage
+from pipeline.common import storage
 c = storage.s3_client()
 print(storage.get_json(c, 'demo-silver', '_state/last_transform_run.json'))
 print(storage.get_json(c, 'demo-silver', '_quarantine/game_date=2026-06-10/contract_violation.json')['reason'])"
@@ -64,7 +64,7 @@ if [ "${KEEP_DEMO:-0}" != "1" ]; then
   section "Cleanup: drop statcast_demo, delete the demo buckets"
   docker compose exec -T postgres psql -U statcast -d statcast -q -c "DROP DATABASE statcast_demo"
   docker compose run --rm -T --entrypoint python extract -c "
-from common import storage
+from pipeline.common import storage
 c = storage.s3_client()
 for bucket in ('demo-bronze', 'demo-silver'):
     keys = [o['Key'] for page in c.get_paginator('list_objects_v2').paginate(Bucket=bucket) for o in page.get('Contents', [])]

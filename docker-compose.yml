@@ -81,11 +81,11 @@ services:
   # Batch jobs: docker compose run --rm <job> [--start-date YYYY-MM-DD --end-date YYYY-MM-DD]
   extract:
     <<: *job
-    entrypoint: ["python", "extract/extract_statcast.py"]
+    entrypoint: ["python", "-m", "pipeline.extract.extract_statcast"]
 
   transform:
     <<: *job
-    entrypoint: ["python", "transform/build_silver.py"]
+    entrypoint: ["python", "-m", "pipeline.transform.build_silver"]
     depends_on:   # contract, drift and row-rule results are recorded in dq.check_results
       create-buckets:
         condition: service_completed_successfully
@@ -94,7 +94,7 @@ services:
 
   load:
     <<: *job
-    entrypoint: ["python", "load/load_postgres.py"]
+    entrypoint: ["python", "-m", "pipeline.load.load_postgres"]
     depends_on:
       create-buckets:
         condition: service_completed_successfully
@@ -135,7 +135,7 @@ services:
   #   docker compose run --rm dq all            (or: gold | freshness [--as-of YYYY-MM-DD] | dbt-results)
   dq:
     <<: *dbt
-    entrypoint: ["python", "/app/quality/run_checks.py"]
+    entrypoint: ["python", "-m", "pipeline.quality.run_checks"]
     command: ["all"]
     ports: []
 

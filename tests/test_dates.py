@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from common.dates import date_range, incremental_window, next_watermark
+from pipeline.common.dates import date_range, incremental_window, next_watermark
 
 SEASON_START = date(2026, 3, 25)
 

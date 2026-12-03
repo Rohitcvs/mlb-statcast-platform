@@ -4,8 +4,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from quality.freshness import check_freshness, load_expected, missed_game_dates, season_state, watermark_result
-from quality.results import FAIL, PASS, SKIP, WARNED, CheckResult
+from pipeline.quality.freshness import check_freshness, load_expected, missed_game_dates, season_state, watermark_result
+from pipeline.quality.results import FAIL, PASS, SKIP, WARNED, CheckResult
 
 # A tiny season: games Apr 1-10, an All-Star-style break Apr 11-14, games Apr 15-20.
 SEASON = [date(2026, 4, d) for d in range(1, 11)] + [date(2026, 4, d) for d in range(15, 21)]

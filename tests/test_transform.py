@@ -3,8 +3,8 @@ from collections import Counter
 import pandas as pd
 import pytest
 
-from transform.build_silver import build_silver, enforce_types, summary
-from transform.quality_rules import (
+from pipeline.transform.build_silver import build_silver, enforce_types, summary
+from pipeline.transform.quality_rules import (
     CONTACT_DESCRIPTIONS,
     ERROR,
     NO_CONTACT_DESCRIPTIONS,
@@ -186,7 +186,7 @@ def test_missing_curated_column_fails_loudly(raw):
 
 
 def _bronze_csv(frame: pd.DataFrame) -> bytes:
-    from quality.contract import load_contract
+    from pipeline.quality.contract import load_contract
 
     for column in sorted(load_contract().unused):
         frame[column] = ""
@@ -196,8 +196,8 @@ def _bronze_csv(frame: pd.DataFrame) -> bytes:
 def test_a_day_that_breaks_the_contract_writes_nothing(raw, s3):
     from datetime import date
 
-    from common import storage
-    from transform.build_silver import process_day
+    from pipeline.common import storage
+    from pipeline.transform.build_silver import process_day
 
     day = date(2026, 4, 1)
     bronze = raw({}).rename(columns={"balls": "ball_count"})
@@ -222,8 +222,8 @@ def test_a_day_that_breaks_the_contract_writes_nothing(raw, s3):
 def test_a_day_with_a_new_column_is_built_and_reports_the_warning(raw, s3):
     from datetime import date
 
-    from common import storage
-    from transform.build_silver import process_day
+    from pipeline.common import storage
+    from pipeline.transform.build_silver import process_day
 
     day = date(2026, 4, 1)
     bronze = raw({})

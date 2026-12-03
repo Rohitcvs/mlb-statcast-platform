@@ -2,7 +2,7 @@
 
 import pytest
 
-from quality.results import CheckResult, alert_text, alert_worthy, send_alert, summarize
+from pipeline.quality.results import CheckResult, alert_text, alert_worthy, send_alert, summarize
 
 
 def result(status, subject="2026-04-01", name="volume.day_pitches", severity="warn"):

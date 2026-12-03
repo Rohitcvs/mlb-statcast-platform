@@ -1,7 +1,7 @@
 import pytest
 
-from load.load_postgres import upsert_sql
-from load.migrate import checksum, discover
+from pipeline.load.load_postgres import upsert_sql
+from pipeline.load.migrate import checksum, discover
 
 
 def test_upsert_updates_only_non_key_columns_and_skips_unchanged_rows():

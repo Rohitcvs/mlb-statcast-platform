@@ -33,7 +33,7 @@ models:
           A swing that missed the ball, or only tipped it into the catcher's glove: swinging_strike,
           swinging_strike_blocked, foul_tip, missed_bunt, bunt_foul_tip, swinging_pitchout. A foul tip is a
           strike (and strike three with two strikes), so it counts as a whiff. Chosen by validation
-          (validation/compare_whiff_definitions.py) against Savant's 2026 pitch-arsenal whiff% for the 795
+          (scripts/validation/compare_whiff_definitions.py) against Savant's 2026 pitch-arsenal whiff% for the 795
           pitcher + pitch types with 300+ thrown: bunts in, foul tips whiffs = 790/795 exact (one decimal), mean
           |diff| 0.00 pp; bunts out, foul tips whiffs = 307/795; bunts in, foul tips not whiffs = 19/795 (our
           previous definition, 2.3 pp low on average); bunts out, foul tips not whiffs = 9/795.

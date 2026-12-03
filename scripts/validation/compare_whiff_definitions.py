@@ -1,7 +1,7 @@
 r"""Decide the swing/whiff definition by data: compare candidate whiff% definitions with Baseball Savant's.
 
-    docker compose run --rm -T --entrypoint python -v ./validation:/app/validation transform \
-        validation/compare_whiff_definitions.py
+    docker compose run --rm -T --entrypoint python -v ./scripts:/app/scripts transform \
+        scripts/validation/compare_whiff_definitions.py
 
 For every pitcher + pitch type with 300+ thrown pitches, pitch counts by description are read from
 intermediate.int_pitches, and whiff% (whiffs / swings) is computed under each candidate definition below.
@@ -16,8 +16,8 @@ from collections import defaultdict
 
 import psycopg
 
-from common import config
-from common.http import Pacer, get, polite_session
+from pipeline.common import config
+from pipeline.common.http import Pacer, get, polite_session
 
 URL = (
     "https://baseballsavant.mlb.com/leaderboard/pitch-arsenal-stats"

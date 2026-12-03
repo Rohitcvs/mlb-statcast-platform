@@ -11,10 +11,10 @@ from datetime import date
 
 import pytest
 
-from load.load_postgres import game_rows, load_day, table_counts, upsert_sql
-from load.migrate import SQL_DIR, migrate
+from pipeline.load.load_postgres import game_rows, load_day, table_counts, upsert_sql
+from pipeline.load.migrate import SQL_DIR, migrate
+from pipeline.transform.build_silver import build_silver
 from tests.conftest import raw_rows
-from transform.build_silver import build_silver
 
 psycopg = pytest.importorskip("psycopg")
 DSN = os.getenv("TEST_DATABASE_URL")
@@ -118,7 +118,7 @@ def test_warning_flags_reach_gold_and_update_on_reload(conn):
 
 def test_gold_checks_read_one_season_at_a_time(conn):
     """Gold holds 2025 (out-of-sample validation) next to 2026; each season is checked against its own schedule."""
-    from quality.gold_checks import fetch_gold_games
+    from pipeline.quality.gold_checks import fetch_gold_games
 
     load(conn, silver(*THREE_PITCHES))  # 2026-04-01, game 823001
     old = silver({"game_pk": "776001", "game_date": "2025-04-01"})

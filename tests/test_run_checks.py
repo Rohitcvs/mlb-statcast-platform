@@ -1,6 +1,6 @@
 """The final gate: days isolated by the last transform run fail `dq all`."""
 
-from quality.run_checks import isolated_partitions
+from pipeline.quality.run_checks import isolated_partitions
 
 
 def test_isolated_days_from_the_last_transform_run_become_failures(s3):

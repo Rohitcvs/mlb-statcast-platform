@@ -1,11 +1,11 @@
 """Run data-quality checks on Gold and record them in dq.check_results.
 
-    python quality/run_checks.py gold                     # completeness + volume, whole season loaded so far
-    python quality/run_checks.py gold --start-date 2026-04-01 --end-date 2026-04-30
-    python quality/run_checks.py freshness                # season-aware (today); --as-of YYYY-MM-DD to simulate
-    python quality/run_checks.py dbt-results              # record the last `dbt build` (tests, model contracts)
-    python quality/run_checks.py all                      # the final gate: isolated days + gold + freshness
-    python quality/run_checks.py gold --season 2025       # another season, against its own schedule
+    python -m pipeline.quality.run_checks gold               # completeness + volume, whole season loaded so far
+    python -m pipeline.quality.run_checks gold --start-date 2026-04-01 --end-date 2026-04-30
+    python -m pipeline.quality.run_checks freshness          # season-aware (today); --as-of YYYY-MM-DD to simulate
+    python -m pipeline.quality.run_checks dbt-results        # record the last `dbt build` (tests, model contracts)
+    python -m pipeline.quality.run_checks all                # the final gate: isolated days + gold + freshness
+    python -m pipeline.quality.run_checks gold --season 2025 # another season, against its own schedule
 
 In Compose: docker compose run --rm dq <command> (the dq image has dbt installed for the freshness check).
 The contract and schema-drift checks run inside transform, before Silver is built.
@@ -25,13 +25,13 @@ from pathlib import Path
 
 import psycopg
 
-from common import config, storage
-from common.dates import parse_date
-from common.schedule import played_games, season_dates
-from load.migrate import migrate
-from quality.freshness import DBT_PROJECT_DIR, check_freshness
-from quality.gold_checks import check_gold, fetch_gold_games
-from quality.results import ERROR, FAIL, PASS, SKIP, WARN, WARNED, CheckResult, new_run_id, record
+from pipeline.common import config, storage
+from pipeline.common.dates import parse_date
+from pipeline.common.schedule import played_games, season_dates
+from pipeline.load.migrate import migrate
+from pipeline.quality.freshness import DBT_PROJECT_DIR, check_freshness
+from pipeline.quality.gold_checks import check_gold, fetch_gold_games
+from pipeline.quality.results import ERROR, FAIL, PASS, SKIP, WARN, WARNED, CheckResult, new_run_id, record
 
 log = logging.getLogger("quality")
 

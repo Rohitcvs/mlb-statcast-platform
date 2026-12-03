@@ -1,14 +1,14 @@
 r"""Measure volume thresholds on one season and test them out of sample on another.
 
-    docker compose run --rm -T --entrypoint python -v ./validation:/app/validation load \
-        validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
+    docker compose run --rm -T --entrypoint python -v ./scripts:/app/scripts load \
+        scripts/validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
 
 1. Measure (--season): per-game pitches per inning played and the per-day z-score, Tukey's outer fences
    (Q1 - 3 x IQR, Q3 + 3 x IQR), plus final-score reconciliation, from Gold and that season's schedule.
 2. Apply (--apply-to): count and list every game and day of the other season outside those ranges, so each
    one can be investigated: real baseball, or a data problem?
 
-The constants in quality/gold_checks.py come from step 1 on 2025; re-run before each new season.
+The constants in pipeline/quality/gold_checks.py come from step 1 on 2025; re-run before each new season.
 """
 
 import argparse
@@ -20,9 +20,9 @@ from math import sqrt
 
 import psycopg
 
-from common import config, storage
-from common.schedule import ScheduledGame, played_games
-from quality.gold_checks import GoldGame, fetch_gold_games
+from pipeline.common import config, storage
+from pipeline.common.schedule import ScheduledGame, played_games
+from pipeline.quality.gold_checks import GoldGame, fetch_gold_games
 
 
 @dataclass
@@ -131,7 +131,7 @@ def main() -> None:
     with psycopg.connect(config.postgres_conninfo()) as conn:
         thresholds = measure(load_season(conn, client, args.season))
         print(
-            f"\nConstants for quality/gold_checks.py: PITCHES_PER_INNING_RANGE = {thresholds.per_inning}, "
+            f"\nConstants for pipeline/quality/gold_checks.py: PITCHES_PER_INNING_RANGE = {thresholds.per_inning}, "
             f"GAME_PITCHES_MEDIAN = {thresholds.median}, GAME_PITCHES_SD = {thresholds.sd}, "
             f"DAY_Z_RANGE = {thresholds.day_z}"
         )

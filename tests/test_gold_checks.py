@@ -2,9 +2,9 @@
 
 from datetime import date
 
-from common.schedule import ScheduledGame
-from quality.gold_checks import GoldGame, check_gold
-from quality.results import FAIL, PASS, WARNED
+from pipeline.common.schedule import ScheduledGame
+from pipeline.quality.gold_checks import GoldGame, check_gold
+from pipeline.quality.results import FAIL, PASS, WARNED
 
 D1, D2 = date(2026, 4, 1), date(2026, 4, 2)
 

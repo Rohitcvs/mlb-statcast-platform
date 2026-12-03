@@ -6,7 +6,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from common import config
+from pipeline.common import config
 
 
 def s3_client():

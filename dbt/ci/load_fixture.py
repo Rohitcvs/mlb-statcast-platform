@@ -13,8 +13,8 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from common import config
-from load.migrate import migrate
+from pipeline.common import config
+from pipeline.load.migrate import migrate
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TABLES = ["dim_player", "dim_game", "fact_pitch"]  # parents first, for the foreign keys

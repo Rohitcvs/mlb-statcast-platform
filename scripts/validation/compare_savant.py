@@ -1,7 +1,7 @@
 r"""Compare the dbt marts with Baseball Savant's published leaderboards.
 
-    docker compose run --rm -T --entrypoint python -v ./validation:/app/validation transform \
-        validation/compare_savant.py
+    docker compose run --rm -T --entrypoint python -v ./scripts:/app/scripts transform \
+        scripts/validation/compare_savant.py
 
 (Run after `docker compose run --rm dbt build`; the job image has requests and psycopg.)
 
@@ -16,8 +16,8 @@ import statistics
 
 import psycopg
 
-from common import config
-from common.http import Pacer, get, polite_session
+from pipeline.common import config
+from pipeline.common.http import Pacer, get, polite_session
 
 SEASON = config.SEASON
 HITTERS_URL = (

@@ -7,7 +7,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from common import config
+from pipeline.common import config
 
 log = logging.getLogger(__name__)
 

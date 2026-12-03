@@ -3,10 +3,10 @@
 import pandas as pd
 import pytest
 
-from quality.contract import compatible, infer_type, load_contract, validate
-from quality.results import FAIL, PASS, WARNED
+from pipeline.quality.contract import compatible, infer_type, load_contract, validate
+from pipeline.quality.results import FAIL, PASS, WARNED
+from pipeline.transform.build_silver import COLUMNS, build_silver
 from tests.conftest import raw_rows
-from transform.build_silver import COLUMNS, build_silver
 
 CONTRACT = load_contract()
 

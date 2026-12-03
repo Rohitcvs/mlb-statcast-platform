@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from load.migrate import migrate
-from quality.results import CheckResult, new_run_id, previous_statuses, write_results, write_schema_snapshot
+from pipeline.load.migrate import migrate
+from pipeline.quality.results import CheckResult, new_run_id, previous_statuses, write_results, write_schema_snapshot
 
 psycopg = pytest.importorskip("psycopg")
 DSN = os.getenv("TEST_DATABASE_URL")

@@ -1,6 +1,6 @@
 """Versioned schema migrations: apply sql/NNN_*.sql files in order, once each.
 
-    python load/migrate.py
+    python -m pipeline.load.migrate
 
 Each file runs in its own transaction together with the row that records it in public.schema_migrations,
 so a migration is either fully applied and recorded, or not applied at all. The file's SHA-256 is stored
@@ -14,11 +14,11 @@ from pathlib import Path
 
 import psycopg
 
-from common import config
+from pipeline.common import config
 
 log = logging.getLogger("migrate")
 
-SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
+SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
 MIGRATION_FILE = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 # Any constant works; it just has to be the same for every process that runs migrations.
 ADVISORY_LOCK_ID = 2026_0001
