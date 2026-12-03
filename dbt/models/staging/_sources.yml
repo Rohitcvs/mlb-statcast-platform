@@ -6,9 +6,19 @@ sources:
       The Phase 1 warehouse: Statcast pitches loaded from Baseball Savant through Bronze/Silver into a
       PostgreSQL star schema by load/load_postgres.py. dbt only reads these tables; it never writes to gold.
     schema: gold
+    # Source freshness: how old is the newest load? Checked by `dbt source freshness`, which compares
+    # max(loaded_at_field) with the database clock. Run it through `quality/run_checks.py freshness`, which only
+    # calls dbt in season (an October-March failure would be noise). The pipeline runs daily: one missed run
+    # (36 h) warns, two (60 h) is an error.
+    config:
+      freshness:
+        warn_after: {count: 36, period: hour}
+        error_after: {count: 60, period: hour}
     tables:
       - name: fact_pitch
         description: One row per pitch (and per non-pitch record such as an automatic intentional walk).
+        config:
+          loaded_at_field: loaded_at   # set on insert, and again whenever an upsert changes the row
         columns:
           - name: game_pk
             data_tests: [not_null]
@@ -18,11 +28,15 @@ sources:
             data_tests: [not_null]
       - name: dim_player
         description: Players (names, handedness) from the MLB Stats API.
+        config:
+          freshness: null   # a player is fetched once; no new rows on most days, so age says nothing
         columns:
           - name: player_id
             data_tests: [unique, not_null]
       - name: dim_game
         description: Games with teams and venue.
+        config:
+          loaded_at_field: updated_at
         columns:
           - name: game_pk
             data_tests: [unique, not_null]

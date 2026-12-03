@@ -4,7 +4,7 @@ name: mlb-statcast-platform
 # Shared settings for the three batch jobs (they all use the same Python image)
 x-job: &job
   build: .
-  image: mlb-statcast-jobs:0.1.0
+  image: mlb-statcast-jobs:0.3.0
   profiles: ["jobs"]
   environment:
     S3_ENDPOINT: http://rustfs:9000
@@ -86,6 +86,11 @@ services:
   transform:
     <<: *job
     entrypoint: ["python", "transform/build_silver.py"]
+    depends_on:   # contract, drift and row-rule results are recorded in dq.check_results
+      create-buckets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
 
   load:
     <<: *job
@@ -100,16 +105,23 @@ services:
   #   docker compose run --rm dbt build
   #   docker compose run --rm dbt docs generate
   #   docker compose run --rm --service-ports dbt docs serve --host 0.0.0.0 --port 8080
-  dbt:
-    build: ./dbt
-    image: mlb-statcast-dbt:0.2.0
+  dbt: &dbt
+    build:
+      context: .
+      dockerfile: dbt/Dockerfile
+    image: mlb-statcast-dbt:0.3.0
     profiles: ["jobs"]
     environment:
+      S3_ENDPOINT: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-statcast}
       POSTGRES_USER: ${POSTGRES_USER:-statcast}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+      MLB_SEASON: ${MLB_SEASON:-2026}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}   # optional: post failures and new warnings to Slack
     volumes:
       - ./dbt:/usr/app/dbt
     ports:
@@ -117,6 +129,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # Phase 3: data-quality checks on Gold (completeness, volume, season-aware freshness) -> dq.check_results.
+  # Same image as dbt, because the freshness check runs `dbt source freshness`.
+  #   docker compose run --rm dq all            (or: gold | freshness [--as-of YYYY-MM-DD] | dbt-results)
+  dq:
+    <<: *dbt
+    entrypoint: ["python", "/app/quality/run_checks.py"]
+    command: ["all"]
+    ports: []
 
 volumes:
   rustfs_data:
