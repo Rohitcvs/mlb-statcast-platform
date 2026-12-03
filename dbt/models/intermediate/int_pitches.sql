@@ -8,7 +8,10 @@
 {% set swing_descriptions = [
     'swinging_strike', 'swinging_strike_blocked', 'foul', 'foul_tip', 'hit_into_play',
     'foul_bunt', 'missed_bunt', 'bunt_foul_tip', 'swinging_pitchout', 'foul_pitchout'] %}
-{% set whiff_descriptions = ['swinging_strike', 'swinging_strike_blocked', 'missed_bunt', 'swinging_pitchout'] %}
+{#- Validated against Savant's 2026 pitch-arsenal whiff% (validation/compare_whiff_definitions.py): with bunt
+    attempts as swings and foul tips as whiffs, 790 of 795 pitcher + pitch types (300+ thrown) match exactly. -#}
+{% set whiff_descriptions = [
+    'swinging_strike', 'swinging_strike_blocked', 'foul_tip', 'missed_bunt', 'bunt_foul_tip', 'swinging_pitchout'] %}
 
 with pitches as (
 

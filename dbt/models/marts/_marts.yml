@@ -151,7 +151,10 @@ models:
       - name: avg_induced_vertical_break_in
         description: "Average vertical movement vs. a spinless pitch, inches. Four-seamers ride (positive), curveballs drop (negative)."
       - name: whiff_pct
-        description: "Whiffs / swings: how often batters miss when they swing at it."
+        description: >
+          Whiffs / swings: how often batters miss when they swing at it. Swings include bunt attempts; whiffs
+          include foul tips. This matches Baseball Savant's published whiff% exactly for 790 of 795 pitcher +
+          pitch types (300+ thrown); see int_pitches.is_whiff for the comparison.
       - name: csw_pct
         description: "Called strikes + whiffs, divided by pitches. Measures how often a pitch wins the pitch outright; about 0.28-0.30 is league average."
       - name: xwoba_on_contact
