@@ -48,7 +48,8 @@ def discover(sql_dir: Path = SQL_DIR) -> list[tuple[str, Path]]:
 
 
 def checksum(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """SHA-256 of the file with line endings normalised, so a CRLF checkout on Windows matches LF on Linux."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def migrate(conn: psycopg.Connection, sql_dir: Path = SQL_DIR) -> list[str]:

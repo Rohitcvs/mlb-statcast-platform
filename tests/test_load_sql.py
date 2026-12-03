@@ -1,7 +1,7 @@
 import pytest
 
 from load.load_postgres import upsert_sql
-from load.migrate import discover
+from load.migrate import checksum, discover
 
 
 def test_upsert_updates_only_non_key_columns_and_skips_unchanged_rows():
@@ -38,3 +38,9 @@ def test_duplicate_migration_versions_are_rejected(tmp_path):
     (tmp_path / "001_b.sql").write_text("SELECT 1;")
     with pytest.raises(ValueError, match="share version 001"):
         discover(tmp_path)
+
+
+def test_migration_checksum_ignores_line_ending_style(tmp_path):
+    (tmp_path / "lf.sql").write_bytes(b"CREATE TABLE t (id int);\nSELECT 1;\n")
+    (tmp_path / "crlf.sql").write_bytes(b"CREATE TABLE t (id int);\r\nSELECT 1;\r\n")
+    assert checksum(tmp_path / "lf.sql") == checksum(tmp_path / "crlf.sql")
