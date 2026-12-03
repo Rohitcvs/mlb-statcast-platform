@@ -15,8 +15,8 @@ Docker Compose · pytest · GitHub Actions
 | Layer | Where | What's in it |
 |---|---|---|
 | **Bronze** | `s3://bronze/statcast/game_date=YYYY-MM-DD/statcast.csv` | The raw Savant CSV for each game date, byte-for-byte as downloaded, plus the MLB schedule and pipeline state |
-| **Silver** | `s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet` | 52 curated, typed, deduplicated columns as Parquet; invalid rows go to `s3://silver/_quarantine/` with a `reason` |
-| **Gold** | PostgreSQL schema `gold` | Star schema: `fact_pitch` (one row per pitch) with `dim_player` and `dim_game` |
+| **Silver** | `s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet` | 52 curated, typed, deduplicated columns as Parquet, plus `qc_flags` for data-quality warnings; impossible rows go to `s3://silver/_quarantine/` with a `reason` |
+| **Gold** | PostgreSQL schema `gold` | Star schema: `fact_pitch` (one row per pitch, with `qc_flags`) plus `dim_player` and `dim_game` |
 
 ## Architecture
 
@@ -99,7 +99,8 @@ pytest
 
 ## Verification results
 
-Run from empty volumes on 2026-12-02.
+Run from empty volumes on 2026-12-02. The first two blocks used the original single-threshold quality rule
+(release_speed 40–110 mph); the data-quality block shows the full-season reprocess with severity levels.
 
 **First 7 game dates (March 25–31), then the same range again:**
 
@@ -110,7 +111,7 @@ Run from empty volumes on 2026-12-02.
 | 2026-03-27 | 2,247 | 2,247 | 0 |
 | 2026-03-28 | 4,775 | 4,775 | 0 |
 | 2026-03-29 | 3,662 | 3,662 | 0 |
-| 2026-03-30 | 4,346 | 4,341 | 5 (release_speed < 40 mph) |
+| 2026-03-30 | 4,346 | 4,341 | 5 (release_speed < 40 mph, see below) |
 | 2026-03-31 | 4,012 | 4,012 | 0 |
 | **Total** | **22,610** | **22,605** | **5** |
 
@@ -134,7 +135,24 @@ Run from empty volumes on 2026-12-02.
 
 Extraction dominates because Savant is queried politely, one day at a time. `dim_game` holds 2,429 games, not 2,430,
 because the schedule lists one game as Cancelled. All 342 quarantined rows broke the same rule: release speed
-30.3–39.9 mph, mostly eephus pitches (EP) thrown by position players in lopsided games.
+30.3–39.9 mph, mostly eephus pitches (EP) thrown by position players (catchers and infielders) in lopsided games.
+Those are real pitches, which led to the severity levels described under [Data quality](#data-quality-severity-levels).
+
+**Data quality: full-season reprocess with severity levels** (Silver rebuilt from Bronze with no re-download,
+then Gold reloaded; transform 42 s, load 82 s):
+
+| Severity | Rule | Before (single threshold) | After |
+|---|---|---:|---:|
+| ERROR | `release_speed_out_of_range` | 342 quarantined (40–110 mph) | **0** (25–110 mph) |
+| ERROR | `spin_rate_out_of_range`, `balls/strikes_out_of_range`, `missing_*`, `unparseable_value`, `launch_speed_without_contact` | 0 | 0 |
+| WARN | `slow_pitch` (< 50 mph) | – | 957 kept and flagged |
+| WARN | `unusual_spin` (< 500 or > 3,500 rpm) | – | 581 kept and flagged |
+| WARN | `unknown_description` | – | 0 |
+| | **`fact_pitch` rows** | **716,450** | **716,792** (all of Bronze) |
+
+The reload inserted the 342 previously quarantined pitches and updated the 1,178 existing rows whose `qc_flags`
+changed. 1,520 pitches carry at least one flag, 18 of them both. All 342 sub-40 mph pitches are in `fact_pitch`
+with `slow_pitch`, the 48 stale quarantine files were removed, and a further reload reported 0 / 0 / 0.
 
 A later incremental run (no dates) re-read September 25–27 from the watermark and changed nothing: 12,836 rows,
 0 inserted, 0 updated.
@@ -179,7 +197,7 @@ A later incremental run (no dates) re-read September 25–27 from the watermark 
 | Jac Caglianone | 367 | 93.3 |
 
 Pitches thrown per team range from 24,889 (ATH) to 22,658 (TB). Across all 30 teams, thrown and seen pitches each
-sum to the 716,450 loaded.
+sum to the 716,792 loaded. The leaderboards were identical before and after the severity change.
 </details>
 
 ## Design decisions
@@ -210,20 +228,56 @@ corrected after games (pitch reclassifications, exit-velocity fixes, scoring cha
 Days without games (the All-Star break, off days, rainout-only days) come from the MLB schedule and are skipped.
 Postponed games appear in the schedule twice, so only games whose state is `Final` count.
 
-### Silver: typed contract, dedupe, quarantine
+### Silver: typed contract and dedupe
 - **Types** are enforced per column (nullable `Int64`, `Float64`, `string`, `date32`). A value that doesn't parse
   (`"fast"` in `release_speed`) is quarantined, not silently turned into NULL.
 - **Dedupe** on the natural key `(game_pk, at_bat_number, pitch_number)`, keeping the last occurrence.
-- **Quarantine** instead of dropping: rejected rows are written to `s3://silver/_quarantine/game_date=…/` with
-  every rule they broke in a `reason` column, so they can be audited and the rules tuned. Rules:
-  release_speed outside 40–110 mph; spin rate outside 0–4000 rpm; balls outside 0–3 or strikes outside 0–2;
-  missing key or player fields; and exit velocity on a pitch where the bat never touched the ball.
-  *Batted-ball subtlety:* Statcast measures exit velocity on most **fouls** (type `S`), not only balls in play
-  (type `X`). On March 28, 688 of 805 fouls had a `launch_speed`. "Contact" therefore means `hit_into_play` or a
-  foul description, and only exit velocity on balls, called/swinging strikes or HBPs is quarantined.
 - **Idempotent writes:** each day's Parquet file is fully overwritten on every run, and a quarantine file that
   no longer applies is deleted.
 - Parquet is columnar and compressed: a 3.2 MB day of CSV becomes a 265 KB Parquet file.
+
+### Data quality: severity levels
+Not every outlier is an error. The first version quarantined anything under 40 mph and removed 342 real pitches:
+position players lobbing eephus pitches in blowouts. That left holes in at-bats and undercounted team pitch
+totals. Rules now have two severities, all configured in one place,
+[transform/quality_rules.py](transform/quality_rules.py), with a comment explaining each threshold:
+
+| Severity | What happens | Use it for |
+|---|---|---|
+| **ERROR** | Row goes to `s3://silver/_quarantine/` with a `reason`, never reaches Gold | Values that are **impossible** or unusable |
+| **WARN** | Row is **kept**; the rule name is added to its `qc_flags` (Silver list, Gold `text[]`) | Values that are **rare but real** |
+
+| Rule | Severity | Condition |
+|---|---|---|
+| `release_speed_out_of_range` | ERROR | outside 25–110 mph |
+| `spin_rate_out_of_range` | ERROR | outside 0–4,000 rpm |
+| `balls_out_of_range` / `strikes_out_of_range` | ERROR | pre-pitch count outside 0–3 / 0–2 |
+| `missing_natural_key` | ERROR | `game_pk`, `at_bat_number` or `pitch_number` is NULL |
+| `missing_required_field` | ERROR | `game_date`, `pitcher`, `batter` or a team is NULL (Gold needs them for partitions and foreign keys) |
+| `unparseable_value` | ERROR | a value that doesn't fit the column's type |
+| `launch_speed_without_contact` | ERROR | exit velocity on a pitch the bat never touched |
+| `slow_pitch` | WARN | under 50 mph |
+| `unusual_spin` | WARN | under 500 or over 3,500 rpm |
+| `unknown_description` | WARN | a `description` value in neither contact vocabulary (Statcast added or renamed one) |
+
+Every transform run logs a summary table of errors quarantined and warnings flagged, per rule (zero counts
+included). Analysts can then decide per question: `WHERE cardinality(qc_flags) = 0` for strict velocity
+research, everything for team pitch counts. A partial index (`WHERE cardinality(qc_flags) > 0`) makes "show me the
+flagged pitches" fast without indexing the 99.8% of rows that are clean.
+
+**What counts as bat contact.** Statcast measures exit velocity on most **fouls** (type `S`), not only balls
+in play (type `X`): 112,883 of 129,101 fouls in 2026 have a `launch_speed`. So "contact" can't be `type = 'X'`.
+It is an explicit, named set of `description` values. The [CSV docs](https://baseballsavant.mlb.com/csv-docs)
+define `type` (B/S/X) but don't enumerate `description`, so the vocabulary is every value seen in the 2026
+regular season (16 values), plus a few from earlier seasons, each unit-tested:
+
+- **Contact:** `hit_into_play`, `foul`, `foul_tip`, `foul_bunt`, `bunt_foul_tip`, `foul_pitchout`,
+  `hit_into_play_no_out`, `hit_into_play_score`
+- **No contact:** `ball`, `blocked_ball`, `automatic_ball`, `hit_by_pitch`, `pitchout`, `called_strike`,
+  `swinging_strike`, `swinging_strike_blocked`, `missed_bunt`, `automatic_strike`, `swinging_pitchout`, `intent_ball`
+
+Contact is decided by `description`, not `type`: 9 catcher-interference pitches in 2026 are `type = S` with
+`hit_into_play` and a measured exit velocity, and they are valid.
 
 ### Gold: star schema and upserts
 `fact_pitch` holds the measurements (one row per pitch). `dim_player` and `dim_game` hold descriptive
@@ -248,12 +302,16 @@ attributes, so names and venues are stored once and queries read naturally (`JOI
 | `(pitcher, game_date)` | "All pitches by pitcher X between two dates": equality column first, range column second. Also covers pitcher-only filters, so no separate `pitcher` index is needed |
 | `(batter, game_date)` | The same pattern for hitters |
 | `(game_date)` | League-wide date ranges, and the loader's per-date delete step |
+| `(game_date) WHERE cardinality(qc_flags) > 0` | Partial index over only the ~1,500 flagged pitches, for data-quality review |
 
 Every index slows writes slightly and takes disk space, so each one maps to a query pattern above.
 
 ### Versioned migrations
 Schema changes are numbered SQL files ([sql/001_create_gold.sql](sql/001_create_gold.sql),
-[sql/002_index_fact_pitch.sql](sql/002_index_fact_pitch.sql)), applied in order by [load/migrate.py](load/migrate.py).
+[sql/002_index_fact_pitch.sql](sql/002_index_fact_pitch.sql), [sql/003_add_qc_flags.sql](sql/003_add_qc_flags.sql)),
+applied in order by [load/migrate.py](load/migrate.py). Migration 003 shows the point: a populated database
+gained `qc_flags` with `ALTER TABLE … ADD COLUMN … DEFAULT '{}'`. That is a metadata-only change, so the 716k
+existing rows weren't rewritten, and the next load filled in the flags.
 Each migration runs in its own transaction together with its row in `public.schema_migrations`, so it is either
 fully applied and recorded or not applied at all. The table also stores each file's SHA-256: editing an
 already-applied migration fails loudly instead of letting databases drift apart. A PostgreSQL advisory lock stops
@@ -261,19 +319,22 @@ two loaders migrating at once.
 
 ### Reproducibility
 Python packages and Docker images are pinned to exact versions. Config comes from environment variables with
-localhost defaults. CI runs ruff, the unit tests, and the upsert/migration tests against a throwaway PostgreSQL
-service container, then validates the Compose file and builds the image.
+localhost defaults. CI runs ruff, applies every migration to an empty PostgreSQL service container (twice, to
+prove the rerun is a no-op), runs the unit tests and the upsert/migration integration tests against it, then
+validates the Compose file and builds the image.
 
 ## Project structure
 
 ```text
 common/                 shared code: env config, S3 helpers, polite HTTP client, watermark date logic, schedule parsing
 extract/                extract_statcast.py: schedule + one Savant CSV per game date -> Bronze
-transform/              build_silver.py: typing, dedupe, quarantine -> Silver Parquet
+transform/              build_silver.py: typing, dedupe, quality rules -> Silver Parquet + quarantine
+                        quality_rules.py: every data-quality rule, threshold and severity in one config
 load/                   migrate.py (versioned SQL migrations), load_postgres.py (players, games, pitch upserts)
-sql/                    001_create_gold.sql, 002_index_fact_pitch.sql: migrations, applied in order
+sql/                    001_create_gold.sql, 002_index_fact_pitch.sql, 003_add_qc_flags.sql: migrations, in order
 sql/analysis/           sanity_checks.sql, explain_pitcher_date_range.sql
-tests/                  pytest: Silver rules, watermark logic, extraction with fakes, upserts against PostgreSQL
+tests/                  pytest: every quality rule and description value, watermark logic, extraction with fakes,
+                        upserts and qc_flags against PostgreSQL
 .github/workflows/      CI: ruff + pytest (with a PostgreSQL service) + Compose validation + image build
 docker-compose.yml      RustFS, PostgreSQL, bucket setup, and the extract / transform / load jobs
 ```
