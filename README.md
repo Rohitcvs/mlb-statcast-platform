@@ -108,7 +108,9 @@ docker compose run --rm transform --start-date 2026-03-25 --end-date 2026-09-27
 docker compose run --rm load      --start-date 2026-03-25 --end-date 2026-09-27
 
 # Daily incremental run: no dates. Extract uses the watermark; transform and load pick up what it wrote.
-docker compose run --rm extract && docker compose run --rm transform && docker compose run --rm load
+# dq all is the final gate: its exit code is the run's verdict (see "Partition-level isolation" below).
+docker compose run --rm extract && docker compose run --rm transform && docker compose run --rm load \
+  && docker compose run --rm dbt build && docker compose run --rm dq all
 
 # Query it
 docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sanity_checks.sql
@@ -447,7 +449,8 @@ Run [sql/analysis/sabermetrics_leaderboards.sql](sql/analysis/sabermetrics_leade
 Phases 1 and 2 judge single rows (quarantine, `qc_flags`) and test the marts. Phase 3 checks the data **as a
 whole**: is each file shaped the way the pipeline expects, is every game there, is the amount plausible, is it
 recent enough? It also keeps a **history** of every check result in PostgreSQL. Every threshold was measured on
-the real 2026 season, not guessed.
+real data, not guessed, and then tested **out of sample**: the volume ranges come from the 2025 season and were
+checked against 2026; the contract was written from 2026 and checked against 2025.
 
 ### Layers of protection
 
@@ -523,10 +526,34 @@ inferred types are compared with the contract and classified:
 | `missing_unused`: a known but unused column disappeared | WARN | Harmless to us, but the export changed |
 | `contract.nullability` / `contract.domains` | ERROR above 1% of rows, else WARN | Above 1% the column's meaning changed; below it the row rules handle the bad rows |
 
-When a day **stops**:
-- transform writes no Silver for it and leaves it out of the run manifest, so `load` never sees it.
-- Gold keeps the last good version of that day.
-- transform finishes the other days, then exits with code 1 so a scheduler notices.
+When a day **stops**, it is isolated (see the next section): no Silver for it, Gold keeps its last good version,
+the reason goes to `s3://silver/_quarantine/game_date=…/contract_violation.json`, and the other days carry on.
+
+#### Partition-level isolation: good partitions flow, bad ones are isolated, the run still fails
+
+A broken file for one day shouldn't hold back the 14 good days in the same backfill, or the other days in the
+3-day lookback. A broken day must not pass silently either. Each job has one job:
+
+| Step | On a broken day | Exit code |
+|---|---|---|
+| `transform` | Skips the day: writes no Silver, records the contract checks as FAIL in `dq.check_results`, writes the reason to `_quarantine/…/contract_violation.json`, lists the day under `blocked` in its run manifest, and keeps processing the rest | **0** if the run itself completed (a crash or an unreachable bucket is still non-zero) |
+| `load` | Loads every day in the manifest's `dates`, which are the days with valid Silver | 0 |
+| `dbt build` | Builds the marts from what is in Gold | 0 unless a model or test fails |
+| `dq all` | Runs last. `pipeline.isolated_partition` turns each blocked day into an ERROR; completeness also reports its games as missing | **1** if any ERROR was recorded in this run |
+
+```sh
+extract && transform && load && dbt build && dq all     # dq all is the final gate
+```
+
+The `&&` chain still stops at a real crash. A data problem is not a crash: it is recorded where it happens and
+reported once, at the end, by the gate. So the good partitions reach Gold and the marts the same morning, the
+bad one is isolated with its reason, and the run is still marked **failed**. The scheduler goes red and the alert
+fires. This is the same idea as a dead-letter queue: process what you can, park what you can't, and make the
+parked items impossible to miss. When the day is fixed (a contract change, or Savant re-publishes the file), the
+next transform of that date writes Silver, deletes the quarantine record, and the next `dq all` passes.
+
+Why not let transform exit 1? Then `load` never runs, and the good days wait on the bad one. Why not exit 0
+everywhere? Then a skipped day is a log line nobody reads. Splitting the work from the verdict avoids both.
 
 **Schema history.** The detected schema (names plus inferred types, hashed) is recorded per day in
 `dq.schema_snapshots`, so drift over time is one query:
@@ -565,14 +592,14 @@ false "missing game" every day. `played_games()` now also excludes `Postponed` a
 with a test.
 
 **Final-score reconciliation.** `post_bat_score` is the batting team's score after each play, so the highest
-score each team reaches in Gold is its final score. It matched the official score for **2,429 of 2,429** games.
+score each team reaches in Gold is its final score. It matched the official score for **2,429 of 2,429** games in 2026 and **2,430 of 2,430** in 2025.
 A game missing its last innings ends with the wrong score, which pitch counts alone might miss. The failure demo
 shows the limit: randomly removed pitches don't change the final score (the scoring pitches usually survive), so
 holes *inside* a game are caught by volume, not by this check.
 
 **Rain-shortened and extra-inning games are real.** A 6-inning rain game (208 pitches) and a 13-inning game
 (456) look like outliers by raw count. Dividing by **innings played** (half-innings / 2; a home team that doesn't
-bat in the 9th has 17 half-innings) puts every game on one scale: 2026 ranges from 23.6 to 47.8 pitches per
+bat in the 9th has 17 half-innings) puts every game on one scale: 2026 ranges from 23.65 to 47.76 pitches per
 inning, including the rain-shortened 6-inning game (37.8). The day check divides by √games, because the spread of a
 sum of *n* games grows with √n. That makes a 1-game day and a 16-game day comparable.
 
@@ -618,8 +645,8 @@ The data contract (layer 1) protects the pipeline from the **producer**: its inp
 protect the **consumers** of the marts (dashboards, notebooks) from the pipeline itself: its output. With
 `contract: {enforced: true}`, every mart's YAML lists each column with a `data_type`. Before building, dbt checks
 that the SQL returns exactly those columns with exactly those types, and refuses to build otherwise.
-- **Scope:** all five marts are enforced, 170 columns. You asked for four; `mart_league_season` is the fifth, and
-  the warn tests read it, so it's included.
+- **Scope:** all five marts are enforced, 170 columns, including `mart_league_season`: the warn tests read it,
+  so its shape matters as much as the others'.
 - **Constraints:** the key columns also get `not_null` and `primary_key` constraints, created in PostgreSQL.
 
 What a violation looks like (`games` declared `integer`, while `count(*)` returns `bigint`):
@@ -663,19 +690,42 @@ WHERE check_name = 'completeness.missing_games' AND subject = '2026-06-12' ORDER
 warning is **new**: the same check and subject weren't already warning last run, so a known warning isn't
 repeated every day. Without the variable the summary is only logged. A failing webhook is logged, never raised.
 
-### Thresholds and how they were measured
+### Thresholds and how they were measured: out of sample
 
-From the full 2026 regular season (2,429 played games, 184 game dates). Reproduce with
-[validation/measure_dq_thresholds.py](validation/measure_dq_thresholds.py):
+A threshold measured on the same data it then checks passes that data **by construction**. The first version of
+these ranges was measured on 2026 and, unsurprisingly, flagged nothing in 2026. To find out whether they actually
+generalise, the **2025 regular season** was downloaded into its own Bronze partitions (184 dates, 712,528 pitches,
+the same one request per date every 2.5 s), the thresholds were measured on **2025 only**, and 2026 was then
+checked against them. Reproduce with [validation/measure_dq_thresholds.py](validation/measure_dq_thresholds.py):
 
-| Measure | 2026 distribution | Threshold | Real 2026 values outside |
-|---|---|---|---:|
-| Bronze headers | 1 header (119 columns) on all 184 files | contract v1.0.0 | 0 |
-| Type conformity / domain violations | 100% / 0 rows on every file | type = 99% of values; ERROR above 1% of rows | 0 |
-| Pitches per game | 201–456, median 292, sd 34.33 | (scaled, below) | – |
-| Pitches per inning played | min 23.6, Q1 30.89, Q3 35.33, max 47.8 | WARN outside **17.56–48.67** | 0 |
-| Day z = (pitches − games × 292) / (34.33 × √games) | min −2.03, Q1 −0.33, Q3 0.92, max +2.97 | WARN outside **−4.06 to +4.65** | 0 |
-| Final score from Gold vs official | 2,429 / 2,429 equal | ERROR on any difference | 0 |
+```sh
+docker compose run --rm --entrypoint python -v ./validation:/app/validation load   validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
+```
+
+| Measure | 2025 (measured) | Threshold now in [gold_checks.py](quality/gold_checks.py) | 2026 (out of sample) | 2026 outside |
+|---|---|---|---|---:|
+| Pitches per game | 175–459, median 291, sd 34.06 | (scaled, below) | 201–456 | – |
+| Pitches per inning played | min 23.0, Q1 30.67, Q3 35.22, max 52.55 | WARN outside **17.00–48.89** | 23.65–47.76 | **0 of 2,429 games** |
+| Day z = (pitches − games × 291) / (34.06 × √games) | min −2.11, Q1 −0.50, Q3 0.93, max +2.44 | WARN outside **−4.80 to +5.24** | −1.95 to +3.11 | **0 of 184 days** |
+| Final score from Gold vs official | 2,430 / 2,430 equal | ERROR on any difference | 2,429 / 2,429 | 0 |
+| Bronze contract and drift (written from 2026) | 184 of 184 files pass, one schema | contract v1.0.0 | 184 of 184 | 0 |
+| Type conformity / domain violations | 100% / 0 rows on every file | type = 99% of values; ERROR above 1% of rows | same | 0 |
+
+**What the out-of-sample run found:**
+- **No 2026 game or day falls outside the 2025-based ranges.** The ranges barely moved between seasons: the
+  per-inning fences went from 17.56–48.67 (measured on 2026) to 17.00–48.89 (on 2025), and the day fences from
+  −4.06/+4.65 to −4.80/+5.24. The closest 2026 calls are real baseball: PIT 9, HOU 11 on 2026-06-03 (47.76 per
+  inning, 11 walks and HBPs in 8½ innings) and a 2-0 CWS@KC on 2026-04-10 (23.65).
+- **One 2025 game is outside its own fences, and it is real baseball:** game 778370, SF 9, NYY 1 on 2025-04-11,
+  "Completed Early: Rain" after 5½ innings. 289 pitches in a lopsided, shortened game gives 52.55 per inning. It
+  shows up as the only volume WARN on 2025, which is the right outcome: unusual, worth a look, not an error.
+  Keeping it in the measurement is fine: quartiles barely move for one value in 2,430, which is why fences are
+  built on them rather than on the mean and standard deviation.
+- **The contract held across seasons.** All 184 files of 2025 passed every drift class and value promise, with
+  the same header and types as 2026. One 2025 pitch was quarantined by the row rules (`release_speed` out of
+  range on 2025-09-14).
+- **What this doesn't prove:** two seasons under the same rules (pitch clock, shift ban) agree. A rule change that
+  moves pace of play would move these numbers, so the script is meant to be re-run before each season.
 
 How sensitive is the day check? Losing 70% of a 15-game day gives z ≈ −23. Losing one whole game gives only
 −2.2, inside the range, but that is exactly what `completeness.missing_games` catches. That's why the layers are
@@ -685,18 +735,26 @@ combined.
 
 Run for real with [demos/dq_failure_demos.sh](demos/dq_failure_demos.sh) on **copies**: the
 `demo-bronze`/`demo-silver` buckets and a `statcast_demo` database. Real Bronze, Silver and Gold are never
-written. The copies come from three real days.
+written, and the script deletes the database and both buckets at the end (`KEEP_DEMO=1` keeps them). The copies
+come from three real days, and demos 1–3 are **one pipeline run**, exactly the daily chain:
+
+```sh
+transform && load && dq all --start-date 2026-06-10 --end-date 2026-06-12
+```
 
 | Demo | Copy | Result |
 |---|---|---|
-| **Drift** | 2026-06-10 (4,573 rows), `at_bat_number` renamed to `at_bat_num` | `FAIL schema_drift.missing_required: at_bat_number (renamed to at_bat_num?)`; log: *"Silver 2026-06-10: STOPPED by the data contract (v1.0.0); nothing written, Gold keeps its last good version"*. Manifest `blocked: ['2026-06-10']`, transform exit 1, **0 rows** for that day in Gold |
-| **New column** | 2026-06-11 (1,968 rows) plus `pitch_clock_seconds` | `WARN schema_drift.new_column: pitch_clock_seconds`; the day loaded: **1,968 rows** |
-| **Volume** | 2026-06-12: 70% of rows removed (2 games entirely, the rest at random), 1,341 of 4,469 left | `FAIL completeness.missing_games: 2 of 15 played games have no pitches`; `WARN volume.day_pitches: z = −22.86, 31% of typical`; `WARN volume.game_pitches: 13 game(s) outside the range` (9.6–15.6 per inning). The stopped drift day also shows up as `FAIL missing_games: 15 of 15` |
+| **Drift** | 2026-06-10 (4,573 rows), `at_bat_number` renamed to `at_bat_num` | **Isolated.** `FAIL schema_drift.missing_required: at_bat_number (renamed to at_bat_num?)`; log: *"1 day(s) isolated by the data contract (not written, reason in s3://demo-silver/_quarantine/): 2026-06-10"*. Manifest `dates: [06-11, 06-12], blocked: [06-10]`; transform exits **0**; **0 rows** for that day in Gold |
+| **New column** | 2026-06-11 (1,968 rows) plus `pitch_clock_seconds` | `WARN schema_drift.new_column: pitch_clock_seconds`; loaded in the same run: **1,968 rows** |
+| **Volume** | 2026-06-12: 70% of rows removed (2 games entirely, the rest at random), 1,341 of 4,469 left | Loaded in the same run (1,341 rows), then `FAIL completeness.missing_games: 2 of 15 played games have no pitches`; `WARN volume.day_pitches: z = −22.92, 31% of typical`; `WARN volume.game_pitches: 13 game(s) outside the range` (9.6–15.6 per inning) |
+| **The gate** | `dq all` after load | `FAIL pipeline.isolated_partition [2026-06-10]: isolated by transform run cb759684: schema_drift.missing_required: at_bat_number (renamed to at_bat_num?)`, plus `missing_games: 15 of 15` for that day. **Pipeline exit code 1** |
 | **Freshness, today** | 2026-12-02 | `skip` × 3: "offseason, not checked" |
 | **Freshness, All-Star break** | as of 2026-07-15, watermark 2026-07-01 | `FAIL freshness.watermark: 11 game date(s) behind`; dbt check `skip`: "no games since 2026-07-12" |
 | **Freshness, in season** | as of 2026-07-25, watermark 2026-07-01, load timestamps rewound in the copy | `FAIL freshness.watermark: 20 game date(s) behind`; `FAIL freshness.gold_load` on `fact_pitch` and `dim_game` (dbt: ERROR STALE) |
 
-Each demo's rows in `dq.check_results` (the demo database ends with 30 pass, 5 warn, 7 fail, 5 skip):
+So the isolation works end to end: the renamed-column day was skipped, the other two days of the same run
+reached Gold, and the run still finished red. Each demo's rows in `dq.check_results` (the demo database ends with
+30 pass, 5 warn, 8 fail, 8 skip):
 
 ```text
 layer  | check_name                    | subject         | status | observed
@@ -705,16 +763,17 @@ bronze | schema_drift.new_column       | 2026-06-10      | warn   | at_bat_num
 bronze | schema_drift.new_column       | 2026-06-11      | warn   | pitch_clock_seconds
 gold   | completeness.missing_games    | 2026-06-10      | fail   | 15 of 15 played games have no pitches
 gold   | completeness.missing_games    | 2026-06-12      | fail   | 2 of 15 played games have no pitches
-gold   | volume.day_pitches            | 2026-06-10      | warn   | 0 pitches in 15 games (z = -32.94, 0% of typical)
-gold   | volume.day_pitches            | 2026-06-12      | warn   | 1341 pitches in 15 games (z = -22.86, 31% of typical)
+silver | pipeline.isolated_partition   | 2026-06-10      | fail   | isolated by transform run cb759684: schema_drift.missing_required: at_bat_number ...
+gold   | volume.day_pitches            | 2026-06-10      | warn   | 0 pitches in 15 games (z = -33.09, 0% of typical)
+gold   | volume.day_pitches            | 2026-06-12      | warn   | 1341 pitches in 15 games (z = -22.92, 31% of typical)
 gold   | volume.game_pitches           | 2026-06-12      | warn   | 13 game(s) outside the range: 823211 (10.4/inning), ...
 gold   | freshness.gold_load           | gold.fact_pitch | skip   | offseason, not checked
 bronze | freshness.watermark           | statcast        | skip   | offseason, not checked
 bronze | freshness.watermark           | statcast        | fail   | watermark 2026-07-01, 11 game date(s) behind (oldest 2026-07-02)
 gold   | freshness.gold_load           | gold.fact_pitch | skip   | no games since 2026-07-12, so no new loads expected; not checked
 bronze | freshness.watermark           | statcast        | fail   | watermark 2026-07-01, 20 game date(s) behind (oldest 2026-07-02)
-gold   | freshness.gold_load           | gold.fact_pitch | fail   | newest load 3712.3 h old (max loaded_at = 2026-07-01 12:00:00+00:00)
-gold   | freshness.gold_load           | gold.dim_game   | fail   | newest load 3712.3 h old (max updated_at = 2026-07-01 12:00:00+00:00)
+gold   | freshness.gold_load           | gold.fact_pitch | fail   | newest load 3714.9 h old (max loaded_at = 2026-07-01 12:00:00+00:00)
+gold   | freshness.gold_load           | gold.dim_game   | fail   | newest load 3714.9 h old (max updated_at = 2026-07-01 12:00:00+00:00)
 ```
 
 ### Full-season run
@@ -732,8 +791,9 @@ changed nothing (0 inserted, 0 updated, 0 deleted); then dbt build, `dq dbt-resu
 | `dbt.model` (12, five with enforced contracts) / `dbt.test` (73) | 85 | 0 | 0 | 0 |
 
 **No WARN or ERROR on the real season.** That deserves two honest caveats:
-- **The volume ranges were measured on this same season,** so 2026 passing them is true by construction. Their
-  value is for the next season and for failures like the demos.
+- **The volume ranges were first measured on this same season,** so 2026 passing them was true by construction.
+  That is why they were re-measured on 2025 and re-checked on 2026: still no WARN (see
+  [out of sample](#thresholds-and-how-they-were-measured-out-of-sample)).
 - **The independent checks passed on their own merits:** contract, drift, completeness and score reconciliation
   against the official schedule.
 
@@ -744,18 +804,44 @@ What investigating did find:
   and unused by the pipeline.
 - **The closest calls are real baseball too:**
   - Most pitches per inning: PIT 9, HOU 11 on 2026-06-03, with 11 walks and HBPs and 23 strikeouts in 8½ innings
-    (47.8 per inning, fence 48.67).
-  - Fewest: a 2-0 CWS@KC on 2026-04-10, with 14 strikeouts and 2 walks (23.6).
-  - Most extreme days: 2026-03-28 (z = +2.97, 109% of typical) and 2026-05-04 (z = −2.03).
+    (47.76 per inning, fence 48.89).
+  - Fewest: a 2-0 CWS@KC on 2026-04-10, with 14 strikeouts and 2 walks (23.65).
+  - Most extreme days, with the 2025-based constants: z = +3.11 and −1.95, well inside −4.80 to +5.24.
 - **Row rules:** they kept their 957 `slow_pitch` and 581 `unusual_spin` flags on kept rows. No row was
   quarantined, so `row_rules.quarantine` passed every day.
+
+### Two seasons in Gold, one season per mart
+
+2025 was loaded into Gold next to 2026 (Gold now holds 1,429,319 pitches and 4,859 games). That is only safe if
+nothing that reads Gold can mix the seasons, so every reader was checked:
+
+| Reader | Season scoping |
+|---|---|
+| dbt `stg_pitches`, `stg_games`, `assert_pitch_counts_reconcile` | `where extract(year from game_date) = {{ var('season') }}` (default 2026) |
+| dbt `stg_players` | a name lookup, joined by player id; season-free by design |
+| `dq gold` / `dq all` | the Gold games are read for `--season` only, and checked against that season's schedule |
+| `load` | reads the schedule of every season in the dates it loads (it no longer takes `--season`) |
+| [sql/analysis/sanity_checks.sql](sql/analysis/sanity_checks.sql) | `psql -v season=2025 ...`, default 2026 |
+
+**The proof is a hash.** Each mart was hashed (`md5` of all rows, sorted) in two databases: the real one with
+2025 in Gold, and a copy with every 2025 row deleted. All five marts were **identical** (league 1 row, hitters 662,
+pitchers 868, arsenals 4,087, teams 30). The marts hold one season, picked by `var('season')`; to build 2025 marts,
+run `dbt build --vars '{season: 2025}'` (it replaces the 2026 ones).
+
+**A real bug the hash found.** The first comparison *differed*, and so did a rebuild of the copy, while two builds
+of the same database matched. The cause was `sum()` over `real` (float4) wOBA values: PostgreSQL sums float4 in
+float4, which keeps about 7 significant digits, so the league wOBA numerator (≈57,700) came out up to 23 short of
+the exact 57,721.25 and depended on the physical row order. Rates rounded to 3 decimals mostly hid it (league
+wOBA .316 either way), but a few pitchers' `woba_allowed` moved in the third decimal. The numerators are now
+summed as `numeric`, which is exact, and the mart contracts declare them `numeric`.
 
 ### Running the checks
 
 ```sh
 docker compose run --rm transform ...                  # contract + drift + row rules, recorded automatically
-docker compose run --rm dq all                         # completeness + volume (season so far) + freshness
+docker compose run --rm dq all                         # final gate: isolated days + completeness + volume + freshness
 docker compose run --rm dq gold --start-date 2026-06-01 --end-date 2026-06-30
+docker compose run --rm dq gold --season 2025               # another season in Gold, against its own schedule
 docker compose run --rm dq freshness --as-of 2026-07-25    # simulate a date
 docker compose run --rm dbt build && docker compose run --rm dq dbt-results
 docker compose exec -T postgres psql -U statcast -d statcast \
@@ -763,7 +849,8 @@ docker compose exec -T postgres psql -U statcast -d statcast \
 bash demos/dq_failure_demos.sh                         # the failure demos, on copies
 ```
 
-`dq` exits with code 1 when any check fails, so a scheduler can stop downstream work or page someone.
+`dq` exits with code 1 when any ERROR-severity check fails in that run, so the scheduler marks the run failed and
+the alert fires. WARNs and skips never change the exit code.
 
 ## Design decisions
 
@@ -932,10 +1019,10 @@ dbt/                    Phase 2 dbt project: models/{staging,intermediate,marts}
                         tests (singular data tests), ci/ (one-day Gold fixture + loader for CI)
 validation/             compare_savant.py: side-by-side check against Baseball Savant's leaderboards
                         compare_whiff_definitions.py: picks the whiff% definition by matching Savant's arsenal stats
-                        measure_dq_thresholds.py: reproduces the volume/completeness thresholds from 2026
+                        measure_dq_thresholds.py: measures the volume thresholds on one season (2025), checks another (2026)
 demos/                  dq_failure_demos.sh + prepare_dq_demos.py: the data-quality failure demos, on copies
-tests/                  pytest (174): every quality rule and description value, the contract and each drift class,
-                        completeness/volume/freshness logic, alerts, watermark logic, extraction with fakes,
+tests/                  pytest (177): every quality rule and description value, the contract and each drift class,
+                        completeness/volume/freshness logic, partition isolation, alerts, watermark logic, extraction with fakes,
                         upserts, qc_flags and the dq tables against PostgreSQL
 .github/workflows/      CI: ruff + pytest (with a PostgreSQL service), dbt build on a fixture, Compose validation, image build
 docker-compose.yml      RustFS, PostgreSQL, bucket setup, the extract / transform / load jobs, dbt and dq
