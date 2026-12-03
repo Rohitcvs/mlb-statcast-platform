@@ -2,12 +2,15 @@
 
 A batch data warehouse that loads every pitch of the 2026 MLB regular season (over 700,000 pitches, each with
 velocity, spin, movement, location and batted-ball data) from Baseball Savant into a PostgreSQL star schema,
-through Bronze, Silver and Gold layers.
+through Bronze, Silver and Gold layers, then computes sabermetrics (wOBA, xwOBA, FIP, whiff%, barrels...)
+with dbt and validates them against Baseball Savant's published leaderboards.
 
-**Phase 1 of a multi-phase platform.** It is built to be rerun safely: every stage is idempotent, late data
-corrections are picked up automatically, and bad rows are quarantined with a reason instead of silently dropped.
+- **Phase 1, batch warehouse:** idempotent Bronze → Silver → Gold loads; late Statcast corrections are picked up
+  automatically; impossible rows are quarantined and unusual ones flagged.
+- **Phase 2, [sabermetrics with dbt](#sabermetrics-phase-2-dbt):** staging → intermediate → marts with 73 data
+  tests. Player plate appearances match Savant exactly, and pitcher K%, BB%, HR and batters faced match exactly.
 
-**Stack:** Python 3.12 · pandas / PyArrow · PostgreSQL 17 · RustFS (S3-compatible object storage) ·
+**Stack:** Python 3.12 · pandas / PyArrow · PostgreSQL 17 · dbt Core · RustFS (S3-compatible object storage) ·
 Docker Compose · pytest · GitHub Actions
 
 ## What it does
@@ -15,8 +18,9 @@ Docker Compose · pytest · GitHub Actions
 | Layer | Where | What's in it |
 |---|---|---|
 | **Bronze** | `s3://bronze/statcast/game_date=YYYY-MM-DD/statcast.csv` | The raw Savant CSV for each game date, byte-for-byte as downloaded, plus the MLB schedule and pipeline state |
-| **Silver** | `s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet` | 52 curated, typed, deduplicated columns as Parquet, plus `qc_flags` for data-quality warnings; impossible rows go to `s3://silver/_quarantine/` with a `reason` |
+| **Silver** | `s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet` | 54 curated, typed, deduplicated columns as Parquet, plus `qc_flags` for data-quality warnings; impossible rows go to `s3://silver/_quarantine/` with a `reason` |
 | **Gold** | PostgreSQL schema `gold` | Star schema: `fact_pitch` (one row per pitch, with `qc_flags`) plus `dim_player` and `dim_game` |
+| **dbt** | PostgreSQL schemas `staging`, `intermediate`, `marts` | Season stats per hitter, pitcher, pitch type, team and league |
 
 ## Architecture
 
@@ -53,6 +57,16 @@ flowchart LR
     LD --> DG
     DP --- FACT
     DG --- FACT
+
+    subgraph dbt[dbt · Phase 2]
+        STG[staging<br/>views]
+        INT[intermediate<br/>pitches · PAs · batted balls]
+        MART[marts<br/>hitter · pitcher · arsenal · team · league]
+    end
+    FACT --> STG
+    DP --> STG
+    DG --> STG
+    STG --> INT --> MART
 ```
 
 ## Quick start
@@ -82,6 +96,13 @@ docker compose run --rm extract && docker compose run --rm transform && docker c
 
 # Query it
 docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sanity_checks.sql
+
+# Phase 2: build and test the sabermetrics marts (about 15 s), then browse the docs and lineage graph
+docker compose --profile jobs build dbt
+docker compose run --rm dbt build
+docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sabermetrics_leaderboards.sql
+docker compose run --rm dbt docs generate
+docker compose run --rm --service-ports dbt docs serve --host 0.0.0.0 --port 8080   # http://localhost:8080
 ```
 
 Services: RustFS API `localhost:9000`, RustFS console `http://localhost:9001` (rustfsadmin / rustfsadmin),
@@ -200,6 +221,170 @@ Pitches thrown per team range from 24,889 (ATH) to 22,658 (TB). Across all 30 te
 sum to the 716,792 loaded. The leaderboards were identical before and after the severity change.
 </details>
 
+## Sabermetrics (Phase 2: dbt)
+
+[dbt](https://docs.getdbt.com/) turns the Gold tables into season statistics with plain SQL `SELECT`s. dbt handles
+build order, materialization, testing and documentation. The project lives in [dbt/](dbt/) and runs as the `dbt`
+Compose job.
+
+### Why the models are layered
+
+| Layer | Schema | Materialized | Job |
+|---|---|---|---|
+| **staging** | `staging` | views | One model per source table, one row per source row: renames (`pitcher` → `pitcher_id`), the season filter, surrogate keys. No logic. |
+| **intermediate** | `intermediate` | tables | Reusable building blocks: `int_pitches` (teams, swing flags, outs and runs per pitch), `int_plate_appearances`, `int_batted_balls`, `int_woba_weights` |
+| **marts** | `marts` | tables | One table per question: `mart_hitter_season`, `mart_pitcher_season`, `mart_pitch_arsenal`, `mart_team_season`, `mart_league_season` |
+
+Each layer has one job:
+- **Staging** isolates the source. If Gold renames a column, only one staging model changes.
+- **Intermediate** holds logic that several marts share, written once. Innings pitched and plate appearances are
+  defined in one place each, so hitter, pitcher and team stats can't drift apart.
+- **Marts** are what analysts query.
+
+Stat formulas live in [dbt/macros/sabermetrics.sql](dbt/macros/sabermetrics.sql). That is why team batting, player
+batting and the league line are guaranteed to use identical definitions. `dbt docs generate` produces a browsable
+site with every model, every column description (the formulas below), and the **lineage graph**: open the docs (see
+Quick start) and click the graph icon at the bottom right to see `source → staging → intermediate → marts`.
+
+### The stats, in plain words
+
+Rates are stored as fractions (`0.254` = 25.4%). *Qualified* follows MLB's batting/ERA title rules: hitters 502+
+PA (3.1 per team game), pitchers 162+ IP (1 per team game). The marts keep everyone and flag `is_qualified`.
+
+**Hitting** ([mart_hitter_season](dbt/models/marts/mart_hitter_season.sql))
+
+| Stat | Formula | What it tells you |
+|---|---|---|
+| AVG | H / AB | How often an at bat ends in a hit. |
+| OBP | (H + BB + HBP) / (AB + BB + HBP + SF) | How often a hitter reaches base: avoiding outs is the core of offense. |
+| SLG | TB / AB | Bases per at bat; rewards extra-base hits. |
+| OPS | OBP + SLG | Popular quick summary; crude because it adds two different scales. |
+| ISO | SLG − AVG = (TB − H) / AB | Raw power: extra bases per at bat. |
+| BABIP | (H − HR) / (AB − K − HR + SF) | Average on balls in play. League ≈ .290; extreme values usually regress (luck, defense, speed). |
+| K%, BB% | SO / PA, BB / PA | Strikeout and walk rates, per plate appearance. |
+| **wOBA** | Σ woba_value / Σ woba_denom | Weighted on-base average. Every way of reaching base is weighted by the runs it is worth (a home run 2.0, a single 0.9, a walk 0.7 in 2026) on an OBP-like scale. It is the best single rate stat for offense. Savant stores each PA's weight in `woba_value`, so **no linear weights are hardcoded**: the season's weights come from the data ([int_woba_weights](dbt/models/intermediate/int_woba_weights.sql)). |
+| **xwOBA** | Σ xwOBA value / Σ woba_denom | *Expected* wOBA. Each batted ball is credited with what balls with its exit velocity and launch angle are usually worth (`estimated_woba_using_speedangle`), not its actual result. Walks, HBP and strikeouts keep their real value. Measures contact quality without defense, ballpark or luck. |
+| wOBA − xwOBA | | Positive = results beat contact quality ("lucky", or a skill xwOBA misses such as elite speed); negative = unlucky. |
+| Avg exit velocity | mean launch_speed on batted balls | How hard the ball comes off the bat. |
+| Hard-hit% | BBE ≥ 95 mph / BBE | Share of batted balls hit 95+ mph. |
+| Barrel% | barrels / BBE | A barrel is the ideal speed + angle combination (historically ≥ .500 AVG and 1.500 SLG). Uses Savant's own `launch_speed_angle = 6`, present on every tracked ball, rather than re-deriving MLB's formula. |
+
+BBE (batted-ball event) = a ball put in play with tracked exit velocity. Fouls have exit velocity too, but aren't
+batted-ball events, matching Savant.
+
+**Pitching** ([mart_pitcher_season](dbt/models/marts/mart_pitcher_season.sql))
+
+| Stat | Formula | What it tells you |
+|---|---|---|
+| Batters faced | PAs against | The denominator for pitcher rates. |
+| IP | outs recorded / 3 | Innings pitched. Shown both as a number (6.67) and in baseball notation (6.2 = six innings, two outs). |
+| K%, BB%, K−BB% | SO / BF, BB / BF | K−BB% (dominance minus wildness) is one of the most predictive simple pitching stats. |
+| **FIP** | (13·HR + 3·(BB + HBP) − 2·K) / IP + C | Fielding Independent Pitching: grades a pitcher only on what he controls without his fielders. Home runs hurt most, walks hurt, strikeouts help. |
+| xwOBA / hard-hit% / barrel% allowed | as for hitters | Quality of contact the pitcher gives up. |
+
+*How IP is computed.* `outs_when_up` is recorded before every pitch, so the outs made on a pitch = the next pitch's
+outs − this pitch's outs (within the half-inning). That counts double and triple plays as 2 and 3, and catches
+baserunning outs such as caught stealing or pickoffs. The last pitch of a half-inning completes it (3 − outs),
+except in the game's final half-inning (walk-offs, rain-shortened games), where the outs come from the play itself.
+
+*RA9-scaled FIP.* FIP's constant C puts it on a familiar runs scale:
+C = league run rate − (13·lgHR + 3·(lgBB + lgHBP) − 2·lgK) / lgIP. FanGraphs uses league **ERA** (earned runs
+only), but Statcast has no earned-run flag. So this project uses league **RA9** (all runs per 9 innings, from
+`bat_score` → `post_bat_score` changes): 2026 RA9 = 4.548, so C = 3.470. Every FIP here is therefore about 0.3–0.4
+higher than the FanGraphs number for the same pitcher; rankings are unaffected.
+
+**Pitch arsenal** ([mart_pitch_arsenal](dbt/models/marts/mart_pitch_arsenal.sql)), per pitcher and pitch type
+
+| Stat | Formula | What it tells you |
+|---|---|---|
+| Usage% | pitches of this type / all pitches thrown | Pitch mix. |
+| Velocity, spin, movement | averages; movement = pfx × 12 (inches) | Induced vertical break: how much a pitch "rises" (fastballs) or drops (curveballs) vs. a spinless pitch. Horizontal break: arm-side run vs. glove-side sweep. |
+| Whiff% | whiffs / swings | How often batters miss when they swing. A swing is a swinging strike, foul, foul tip, ball in play or bunt attempt; a whiff is a swinging strike, missed bunt or swinging pitchout. |
+| CSW% | (called strikes + whiffs) / pitches | How often a pitch wins outright. About .28–.30 is average. |
+| xwOBA on contact | mean xwOBA on balls in play | How hard it gets hit when it's hit. |
+
+**Teams** ([mart_team_season](dbt/models/marts/mart_team_season.sql)) use the same macros: batting as the batting
+team, pitching (`p_` columns) as the fielding team, plus runs scored/allowed, RA9 and run differential.
+
+### Data tests
+
+| Kind | Severity | What |
+|---|---|---|
+| Generic `unique` / `not_null` | error | Every model's key (14 unique, 33 not-null tests) |
+| Generic `relationships` | error | Player and game ids resolve to `gold.dim_player` / `gold.dim_game` (9) |
+| Generic `accepted_values` | error / **warn** | Codes such as B/S/X, Top/Bot, L/R/S; a new Statcast `event` value is a warning |
+| Generic `between` (custom macro) | error | `outs_recorded` in 0–3, `runs_scored` in 0–4 per pitch |
+| [assert_hitter_pa_reconciles](dbt/tests/assert_hitter_pa_reconciles.sql) | error | Every hitter's PA = their rows in `int_plate_appearances`, and totals match |
+| [assert_pitch_counts_reconcile](dbt/tests/assert_pitch_counts_reconcile.sql) | error | Pitch totals in pitcher, team, arsenal and league marts = `gold.fact_pitch` |
+| [assert_rate_stats_in_range](dbt/tests/assert_rate_stats_in_range.sql) | error | Rate stats in [0, 1]. wOBA, SLG and ISO only from 50 PA, since one home run in one PA is a legitimate wOBA of 2.0 |
+| League wOBA in .290–.340, BABIP in .270–.320, innings per game in 17–18.5 | **warn** | The league baseline looks like baseball |
+| Qualified hitter with \|wOBA − xwOBA\| > .080 | **warn** | Unusual but possible: worth a look, not a failure |
+
+Full season: **85 nodes (12 models + 73 tests): 85 pass, 0 warnings, 0 errors, 11 s** (37 s cold).
+
+### Validation against Baseball Savant
+
+[validation/compare_savant.py](validation/compare_savant.py) downloads Savant's 2026 expected-statistics and custom
+pitcher leaderboards and compares every player they list (246 hitters, 46 pitchers):
+
+| Hitter | PA (ours / Savant) | wOBA ours | wOBA Savant | xwOBA ours | xwOBA Savant |
+|---|---|---:|---:|---:|---:|
+| Shohei Ohtani | 618 / 618 | .376 | .377 | .397 | .397 |
+| Juan Soto | 482 / 482 | .384 | .385 | .415 | .411 |
+| Bobby Witt Jr. | 632 / 632 | .346 | .345 | .377 | .378 |
+| Cal Raleigh | 530 / 530 | .295 | .297 | .311 | .312 |
+| Vladimir Guerrero Jr. | 609 / 609 | .306 | .305 | .331 | .331 |
+
+| Pitcher | IP (ours / Savant) | K% ours / Savant | BB% ours / Savant | HR ours / Savant |
+|---|---|---|---|---|
+| Paul Skenes | 174.1 / 174.1 | 28.1 / 28.1 | 6.9 / 6.9 | 20 / 20 |
+| Zack Wheeler | 162.0 / 162.0 | 29.9 / 29.9 | 7.3 / 7.3 | 21 / 21 |
+| Jacob deGrom | 162.2 / 162.2 | 30.1 / 30.1 | 6.9 / 6.9 | 20 / 20 |
+| Yoshinobu Yamamoto | 185.0 / 185.0 | 25.7 / 25.7 | 5.9 / 5.9 | 20 / 20 |
+| Chris Sale | 162.2 / 162.2 | 30.9 / 30.9 | 4.8 / 4.8 | 10 / 10 |
+
+Across everyone Savant lists:
+- **Exact matches:** hitter PA for all 246; pitcher K%, BB%, HR and batters faced for all 46.
+- **Innings pitched:** exact for 45 of 46 pitchers.
+- **wOBA:** mean absolute difference .0010.
+- **xwOBA:** mean absolute difference .0009.
+
+Gaps worth explaining:
+- **wOBA convention (fixed).** The first build was .007 high on average. Savant's per-pitch `woba_value` credits
+  reaching on an error or a fielder's choice as 0.9, like a single (the original *The Book* convention). Savant's
+  leaderboards and FanGraphs score those plays as outs. The marts follow the leaderboards; that one rule took the
+  mean gap from +.0067 to −.0004.
+- **xwOBA > .005 for three hitters** (Spencer Steer −.008, Sal Stewart −.006, Richie Palacios −.005). They have
+  the most PAs whose estimate is missing from the CSV export (15, 12 and 6). The marts fall back to the actual result
+  for those PAs; Savant has its own internal estimates. Sal Frelick's +.007 wOBA has no such cause in the data.
+- **Shane Baz, 180.0 vs 179.2 IP (one out).** An out was made between his last pitch and a reliever's first pitch.
+  Pitch-level data can't tell whether it was a runner thrown out on the play (Baz's out) or a pickoff by the
+  reliever, so the pitcher of the previous pitch gets it.
+- **Savant's xwOBA** additionally adjusts some weakly hit balls for the batter's sprint speed. The CSV's
+  `estimated_woba_using_speedangle` doesn't, which allows small (< .005) differences for very fast or slow runners.
+
+### Leaderboards and findings
+
+Run [sql/analysis/sabermetrics_leaderboards.sql](sql/analysis/sabermetrics_leaderboards.sql) for the full set.
+
+| Top qualified hitters by wOBA | wOBA | xwOBA | | Top qualified pitchers by FIP | FIP | K% | IP |
+|---|---:|---:|---|---|---:|---:|---:|
+| Yordan Alvarez | .428 | .440 | | Jacob Misiorowski | 2.54 | 37.9 | 174.2 |
+| Pete Crow-Armstrong | .398 | .373 | | Chris Sale | 2.66 | 30.9 | 162.2 |
+| Willson Contreras | .388 | .374 | | Cam Schlittler | 2.93 | 31.4 | 193.2 |
+| Ben Rice | .382 | .378 | | Dylan Cease | 2.93 | 34.9 | 169.0 |
+| James Wood | .381 | .404 | | Jesús Luzardo | 3.15 | 30.3 | 179.2 |
+
+1. **Luck, both ways.** Nolan Arenado's results beat his contact quality by the most of any qualified hitter
+   (wOBA .348 vs xwOBA .300, **+.048**), followed by Ceddanne Rafaela (+.045) and Chandler Simpson (+.043), a
+   speedster whose infield hits xwOBA undervalues. At the other end, JJ Wetherholt (−.034), Salvador Perez (−.033) and
+   **Bobby Witt Jr. (−.031)** hit the ball better than their results show: candidates to improve next year.
+2. **The nastiest pitches.** By whiff% (min 300 thrown): Adrian Morejon's changeup (**55.5%**), Mason Miller's
+   slider (55.1%, with a 48.3% CSW, the best of the group) and Erik Miller's slider (52.2%). Six of the top 10 are
+   sliders.
+3. **Misiorowski was the most dominant starter.** Best qualified FIP (2.54), a 37.9% strikeout rate, a .225 xwOBA
+   allowed, and a 100.6 mph average four-seamer, the fastest of any starter on Phase 1's velocity leaderboard.
+
 ## Design decisions
 
 ### One Savant request per game date
@@ -308,7 +493,8 @@ Every index slows writes slightly and takes disk space, so each one maps to a qu
 
 ### Versioned migrations
 Schema changes are numbered SQL files ([sql/001_create_gold.sql](sql/001_create_gold.sql),
-[sql/002_index_fact_pitch.sql](sql/002_index_fact_pitch.sql), [sql/003_add_qc_flags.sql](sql/003_add_qc_flags.sql)),
+[sql/002_index_fact_pitch.sql](sql/002_index_fact_pitch.sql), [sql/003_add_qc_flags.sql](sql/003_add_qc_flags.sql),
+[sql/004_add_run_scoring.sql](sql/004_add_run_scoring.sql)),
 applied in order by [load/migrate.py](load/migrate.py). Migration 003 shows the point: a populated database
 gained `qc_flags` with `ALTER TABLE … ADD COLUMN … DEFAULT '{}'`. That is a metadata-only change, so the 716k
 existing rows weren't rewritten, and the next load filled in the flags.
@@ -331,11 +517,14 @@ extract/                extract_statcast.py: schedule + one Savant CSV per game 
 transform/              build_silver.py: typing, dedupe, quality rules -> Silver Parquet + quarantine
                         quality_rules.py: every data-quality rule, threshold and severity in one config
 load/                   migrate.py (versioned SQL migrations), load_postgres.py (players, games, pitch upserts)
-sql/                    001_create_gold.sql, 002_index_fact_pitch.sql, 003_add_qc_flags.sql: migrations, in order
-sql/analysis/           sanity_checks.sql, explain_pitcher_date_range.sql
+sql/                    001_create_gold.sql ... 004_add_run_scoring.sql: migrations, applied in order
+sql/analysis/           sanity_checks.sql, explain_pitcher_date_range.sql, sabermetrics_leaderboards.sql
+dbt/                    Phase 2 dbt project: models/{staging,intermediate,marts}, macros (stat formulas, tests),
+                        tests (singular data tests), ci/ (one-day Gold fixture + loader for CI)
+validation/             compare_savant.py: side-by-side check against Baseball Savant's leaderboards
 tests/                  pytest: every quality rule and description value, watermark logic, extraction with fakes,
                         upserts and qc_flags against PostgreSQL
-.github/workflows/      CI: ruff + pytest (with a PostgreSQL service) + Compose validation + image build
+.github/workflows/      CI: ruff + pytest (with a PostgreSQL service), dbt build on a fixture, Compose validation, image build
 docker-compose.yml      RustFS, PostgreSQL, bucket setup, and the extract / transform / load jobs
 ```
 
@@ -343,8 +532,8 @@ docker-compose.yml      RustFS, PostgreSQL, bucket setup, and the extract / tran
 
 | Phase | Adds |
 |---|---|
-| **1. Batch warehouse** (this repo) | Bronze/Silver/Gold, idempotent loads, quarantine, star schema, CI |
-| 2. dbt sabermetrics | dbt models on Gold: wOBA, xwOBA, barrel rate, whiff/chase rates, Stuff-style pitch metrics, with dbt tests |
+| **1. Batch warehouse** ✅ | Bronze/Silver/Gold, idempotent loads, quarantine, star schema, CI |
+| **2. dbt sabermetrics** ✅ | Staging/intermediate/marts: wOBA, xwOBA, FIP, K−BB%, barrels, whiff%, CSW%, validated against Savant, 73 dbt tests |
 | 3. Streaming | Kafka for live pitch events and Spark Structured Streaming into the lake |
 | 4. Lakehouse | Apache Iceberg tables (schema evolution, time travel) instead of plain Parquet partitions |
 | 5. Cloud | Terraform-managed AWS: S3, RDS / Redshift, scheduled jobs |
