@@ -94,9 +94,14 @@ jobs:
         run: pip install -r requirements.txt -r dbt/requirements.txt
       - name: Migrate and load the Gold fixture
         run: python dbt/ci/load_fixture.py
-      - name: dbt build (models + data tests; warnings allowed, errors fail the job)
+      - name: dbt build (models with enforced contracts + data tests; warnings allowed, errors fail the job)
         working-directory: dbt
         run: dbt build
+      - name: Record the dbt results in dq.check_results
+        run: python quality/run_checks.py dbt-results --dbt-target dbt/target
+      - name: dbt source freshness (the fixture was just loaded, so it must pass)
+        working-directory: dbt
+        run: dbt source freshness
       - name: dbt docs generate
         working-directory: dbt
         run: dbt docs generate
