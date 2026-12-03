@@ -1,11 +1,13 @@
 """Transform: Bronze CSV -> typed, deduplicated, validated Silver Parquet (+ quarantine).
 
+Data-quality rules, thresholds and severities are configured in transform/quality_rules.py.
+
     python transform/build_silver.py                                    # dates from the last extract run
     python transform/build_silver.py --start-date 2026-03-25 --end-date 2026-03-31
 
 Silver layout:
-    s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet       valid rows, one file per day
-    s3://silver/_quarantine/game_date=YYYY-MM-DD/quarantine.parquet  rejected rows + `reason`
+    s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet       kept rows + `qc_flags` (WARN rules), one per day
+    s3://silver/_quarantine/game_date=YYYY-MM-DD/quarantine.parquet  rejected rows + `reason` (ERROR rules)
     s3://silver/_state/last_transform_run.json                       dates written (load's default input)
 
 Each day's files are fully rewritten on every run, so reruns are idempotent.
@@ -15,13 +17,16 @@ import argparse
 import io
 import logging
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 
 from common import config, storage
 from common.dates import date_range, parse_date
+from transform.quality_rules import ERROR, NATURAL_KEY, RULES, WARN, rule_name, severity, violations
 
 log = logging.getLogger("transform")
 
@@ -86,19 +91,23 @@ COLUMNS: dict[str, str] = {
     "iso_value": "float",
     "delta_run_exp": "float",  # change in run expectancy caused by this pitch
 }
-KEY = ["game_pk", "at_bat_number", "pitch_number"]
-REQUIRED = KEY + ["game_date", "pitcher", "batter", "home_team", "away_team"]
-
-# Pitch descriptions where the bat touched the ball. Statcast measures exit velocity on most fouls
-# (type = S) as well as on balls in play (type = X), so launch_speed is legitimate on all of these.
-CONTACT_DESCRIPTIONS = {"hit_into_play", "foul", "foul_bunt", "foul_tip", "bunt_foul_tip", "foul_pitchout"}
+KEY = NATURAL_KEY
 
 # Nullable dtypes: a missing exit velocity stays <NA> instead of turning an int column into floats.
 PANDAS_DTYPES = {"int": "Int64", "float": "Float64", "str": "string", "date": pd.ArrowDtype(pa.date32())}
 
 
-def enforce_types(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
-    """Cast the curated columns. Returns (typed frame, per-row reason for any value that failed to parse).
+@dataclass
+class SilverDay:
+    valid: pd.DataFrame  # kept rows, with qc_flags (WARN rule names, possibly empty)
+    quarantine: pd.DataFrame  # rejected rows, with reason (ERROR rules) and qc_flags
+    duplicates: int  # rows dropped by natural-key dedupe
+    errors: Counter = field(default_factory=Counter)  # quarantined rows per ERROR rule
+    warnings: Counter = field(default_factory=Counter)  # kept rows per WARN rule
+
+
+def enforce_types(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, pd.Series]]:
+    """Cast the curated columns. Returns (typed frame, {"unparseable_value(column)": mask of rows that failed}).
 
     Values that can't be parsed are NOT silently turned into nulls: the row is flagged so it gets quarantined.
     """
@@ -107,7 +116,7 @@ def enforce_types(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
         raise ValueError(f"Bronze CSV is missing curated columns: {missing}")
 
     typed = pd.DataFrame(index=raw.index)
-    reasons = pd.Series("", index=raw.index, dtype="string")
+    failures: dict[str, pd.Series] = {}
     for column, kind in COLUMNS.items():
         source = raw[column].astype("string").str.strip().replace("", pd.NA)
         if kind == "str":
@@ -122,41 +131,16 @@ def enforce_types(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
             whole = parsed.notna() & (parsed % 1 == 0)
             bad |= parsed.notna() & ~whole
             parsed = parsed.where(whole)
-        reasons = _append(reasons, bad, f"unparseable {column}")
+        failures[f"unparseable_value({column})"] = bad.fillna(False).astype(bool)
         typed[column] = parsed.astype(PANDAS_DTYPES[kind])
-    return typed, reasons
+    return typed, failures
 
 
-def validation_reasons(df: pd.DataFrame) -> pd.Series:
-    """Business rules. Each failing rule appends its reason, so a row can carry several."""
-    reasons = pd.Series("", index=df.index, dtype="string")
-    for column in REQUIRED:
-        reasons = _append(reasons, df[column].isna(), f"missing {column}")
+def build_silver(raw: pd.DataFrame) -> SilverDay:
+    """Bronze rows -> typed, deduplicated rows split by the rules in quality_rules.py."""
+    typed, parse_failures = enforce_types(raw)
 
-    # Nulls are allowed (tracking sometimes misses a pitch); a recorded value must be plausible.
-    rules = [
-        (~df["release_speed"].between(40, 110) & df["release_speed"].notna(), "release_speed outside 40-110 mph"),
-        (
-            ~df["release_spin_rate"].between(0, 4000) & df["release_spin_rate"].notna(),
-            "release_spin_rate outside 0-4000 rpm",
-        ),
-        (~df["balls"].between(0, 3) & df["balls"].notna(), "balls outside 0-3"),
-        (~df["strikes"].between(0, 2) & df["strikes"].notna(), "strikes outside 0-2"),
-        (
-            df["launch_speed"].notna() & ~df["description"].isin(CONTACT_DESCRIPTIONS).fillna(False),
-            "launch_speed on a pitch without bat contact",
-        ),
-    ]
-    for mask, reason in rules:
-        reasons = _append(reasons, mask.fillna(False).astype(bool), reason)
-    return reasons
-
-
-def build_silver(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
-    """Bronze rows -> (valid Silver rows, quarantined rows with `reason`, duplicates dropped)."""
-    typed, parse_reasons = enforce_types(raw)
-
-    # Rows without a complete key can't be deduplicated; quarantine them before dedupe.
+    # Rows without a complete key can't be deduplicated; they are kept aside and quarantined by the rules below.
     key_missing = typed[KEY].isna().any(axis=1)
 
     # Dedupe on the natural key. keep="last": if Savant ever repeats a pitch, the later line wins.
@@ -164,25 +148,34 @@ def build_silver(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
     duplicate = keyed.duplicated(subset=KEY, keep="last")
     deduped = pd.concat([typed[key_missing], keyed[~duplicate]]).sort_index()
 
-    reasons = validation_reasons(deduped)
-    reasons = _combine(parse_reasons.loc[deduped.index], reasons)
-    invalid = reasons != ""
+    masks = {name: mask.loc[deduped.index] for name, mask in parse_failures.items()}
+    masks.update(violations(deduped))
+    error_entries = [name for name in masks if severity(name) == ERROR]
+    warn_entries = [name for name in masks if severity(name) == WARN]
+    reasons = _labels(masks, error_entries, deduped.index)
+    flags = _labels(masks, warn_entries, deduped.index)
 
-    valid = deduped[~invalid].sort_values(KEY).reset_index(drop=True)
-    quarantine = deduped[invalid].assign(reason=reasons[invalid]).reset_index(drop=True)
-    return valid, quarantine, int(duplicate.sum())
+    invalid = pd.Series([bool(r) for r in reasons], index=deduped.index)
+    out = deduped.assign(qc_flags=flags)
+    valid = out[~invalid].sort_values(KEY).reset_index(drop=True)
+    quarantine = out[invalid].assign(reason=["; ".join(r) for r in reasons[invalid]]).reset_index(drop=True)
+
+    return SilverDay(
+        valid=valid,
+        quarantine=quarantine,
+        duplicates=int(duplicate.sum()),
+        errors=Counter(rule_name(e) for r in reasons[invalid] for e in r),
+        warnings=Counter(w for f in valid["qc_flags"] for w in f),
+    )
 
 
-def _append(reasons: pd.Series, mask: pd.Series, reason: str) -> pd.Series:
-    """Add `reason` to every row where `mask` is true."""
-    flagged = pd.Series(reason, index=reasons.index, dtype="string").where(mask.fillna(False).astype(bool), "")
-    return _combine(reasons, flagged)
-
-
-def _combine(first: pd.Series, second: pd.Series) -> pd.Series:
-    """Join two reason columns row by row with '; ', skipping empty ones."""
-    joined = ["; ".join(r for r in pair if r) for pair in zip(first.fillna(""), second.fillna(""))]
-    return pd.Series(joined, index=first.index, dtype="string")
+def _labels(masks: dict[str, pd.Series], names: list[str], index: pd.Index) -> pd.Series:
+    """Per row, the list of rule names (from `names`) whose mask is true."""
+    if not names:
+        return pd.Series([[] for _ in index], index=index, dtype=object)
+    matrix = np.column_stack([masks[n].to_numpy(dtype=bool) for n in names])
+    labels = np.array(names, dtype=object)
+    return pd.Series([list(labels[row]) for row in matrix], index=index, dtype=object)
 
 
 def to_parquet_bytes(df: pd.DataFrame) -> bytes:
@@ -191,41 +184,58 @@ def to_parquet_bytes(df: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
-def process_day(client, day: date) -> tuple[int, int, int, Counter] | None:
+def process_day(client, day: date) -> SilverDay | None:
     body = storage.get_bytes(client, config.BRONZE_BUCKET, storage.partition_key("statcast", day, "statcast.csv"))
     if body is None:
         log.info("Silver %s: no Bronze file (no games that day), skipped", day)
         return None
     # Read everything as text; enforce_types decides what each column becomes.
     raw = pd.read_csv(io.BytesIO(body), dtype=str, keep_default_na=False, encoding="utf-8-sig")
-    valid, quarantine, duplicates = build_silver(raw)
+    result = build_silver(raw)
 
     storage.put_bytes(
         client,
         config.SILVER_BUCKET,
         storage.partition_key("statcast", day, "statcast.parquet"),
-        to_parquet_bytes(valid),
+        to_parquet_bytes(result.valid),
         "application/vnd.apache.parquet",
     )
     quarantine_key = storage.partition_key("_quarantine", day, "quarantine.parquet")
-    if quarantine.empty:
+    if result.quarantine.empty:
         storage.delete(client, config.SILVER_BUCKET, quarantine_key)  # drop a stale file from an earlier run
     else:
         storage.put_bytes(
-            client, config.SILVER_BUCKET, quarantine_key, to_parquet_bytes(quarantine), "application/vnd.apache.parquet"
+            client,
+            config.SILVER_BUCKET,
+            quarantine_key,
+            to_parquet_bytes(result.quarantine),
+            "application/vnd.apache.parquet",
         )
 
-    reasons = Counter(r.strip() for value in quarantine["reason"] for r in value.split(";"))
     log.info(
-        "Silver %s: bronze=%s valid=%s quarantined=%s duplicates_dropped=%s %s",
+        "Silver %s: bronze=%s valid=%s quarantined=%s duplicates_dropped=%s errors=%s warnings=%s",
         day,
         len(raw),
-        len(valid),
-        len(quarantine),
-        duplicates,
-        dict(reasons) or "",
+        len(result.valid),
+        len(result.quarantine),
+        result.duplicates,
+        dict(result.errors),
+        dict(result.warnings),
     )
-    return len(valid), len(quarantine), duplicates, reasons
+    return result
+
+
+def summary(totals: Counter, errors: Counter, warnings: Counter) -> str:
+    """Run summary: every rule from the config, so a zero count is visible too."""
+    lines = [
+        f"Silver run summary: dates={totals['dates']} bronze={totals['bronze']} valid={totals['valid']} "
+        f"quarantined={totals['quarantined']} duplicates_dropped={totals['duplicates']}",
+        f"  {'severity':<8} {'rule':<30} {'rows':>8}",
+    ]
+    for name, rule in RULES.items():
+        count = (errors if rule["severity"] == ERROR else warnings)[name]
+        lines.append(f"  {rule['severity'].upper():<8} {name:<30} {count:>8}")
+    return "\n".join(lines)
 
 
 def dates_to_process(client, start: date | None, end: date | None) -> list[date]:
@@ -249,16 +259,21 @@ def main() -> None:
     client = storage.s3_client()
     days = dates_to_process(client, args.start_date, args.end_date)
     written: list[str] = []
-    totals = Counter()
-    reasons = Counter()
+    totals, errors, warnings = Counter(), Counter(), Counter()
     for day in days:
         result = process_day(client, day)
         if result is None:
             continue
-        valid, quarantined, duplicates, day_reasons = result
         written.append(day.isoformat())
-        totals.update(valid=valid, quarantined=quarantined, duplicates=duplicates)
-        reasons.update(day_reasons)
+        totals.update(
+            dates=1,
+            bronze=len(result.valid) + len(result.quarantine) + result.duplicates,
+            valid=len(result.valid),
+            quarantined=len(result.quarantine),
+            duplicates=result.duplicates,
+        )
+        errors.update(result.errors)
+        warnings.update(result.warnings)
 
     storage.put_json(
         client,
@@ -266,14 +281,7 @@ def main() -> None:
         "_state/last_transform_run.json",
         {"dates": written, "finished_at": datetime.now(timezone.utc).isoformat()},
     )
-    log.info(
-        "Silver complete: dates=%s valid=%s quarantined=%s duplicates_dropped=%s reasons=%s",
-        len(written),
-        totals["valid"],
-        totals["quarantined"],
-        totals["duplicates"],
-        dict(reasons),
-    )
+    log.info("%s", summary(totals, errors, warnings))
 
 
 if __name__ == "__main__":

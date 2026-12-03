@@ -38,9 +38,9 @@ def conn():
 
 
 def silver(*overrides):
-    valid, quarantine, _ = build_silver(raw_rows(*overrides))
-    assert quarantine.empty
-    return valid
+    day = build_silver(raw_rows(*overrides))
+    assert day.quarantine.empty
+    return day.valid
 
 
 def load(conn, day_df):
