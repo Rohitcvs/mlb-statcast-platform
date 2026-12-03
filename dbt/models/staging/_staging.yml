@@ -1,0 +1,89 @@
+version: 2
+
+models:
+  - name: stg_pitches
+    description: >
+      One row per gold.fact_pitch row for the season (var `season`): consistent names (pitcher -> pitcher_id,
+      events -> event) and single-column keys. Includes non-pitch records such as automatic intentional walks.
+    columns:
+      - name: pitch_id
+        description: "Surrogate key: game_pk-at_bat_number-pitch_number."
+        data_tests: [unique, not_null]
+      - name: pa_id
+        description: "Plate-appearance key: game_pk-at_bat_number."
+        data_tests: [not_null]
+      - name: game_pk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_game')"
+                field: game_pk
+      - name: pitcher_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: batter_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: inning_topbot
+        data_tests:
+          - accepted_values: {arguments: {values: ['Top', 'Bot']}}
+      - name: pitch_result_type
+        description: "B = ball, S = strike (including fouls), X = ball in play."
+        data_tests:
+          - accepted_values: {arguments: {values: ['B', 'S', 'X']}}
+      - name: stand
+        data_tests:
+          - accepted_values: {arguments: {values: ['L', 'R']}}
+      - name: p_throws
+        data_tests:
+          - accepted_values: {arguments: {values: ['L', 'R']}}
+      - name: event
+        description: >
+          Plate-appearance result, set on the last pitch of the PA (null on other pitches). A value outside the
+          known list is a warning: Statcast added an event type that the stat flags may need to handle.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['single', 'double', 'triple', 'home_run', 'walk', 'intent_walk', 'hit_by_pitch',
+                         'strikeout', 'strikeout_double_play', 'field_out', 'force_out', 'grounded_into_double_play',
+                         'double_play', 'triple_play', 'fielders_choice', 'fielders_choice_out', 'field_error',
+                         'sac_fly', 'sac_fly_double_play', 'sac_bunt', 'sac_bunt_double_play', 'catcher_interf',
+                         'truncated_pa', 'other_out']
+              config: {severity: warn}
+      - name: woba_denom
+        description: "1 if the PA counts in wOBA's denominator, 0 or null otherwise (sacrifice bunts, intentional walks)."
+
+  - name: stg_players
+    description: One row per player from gold.dim_player (MLB Stats API profile).
+    columns:
+      - name: player_id
+        description: MLBAM player id, the same id Statcast uses for pitcher and batter.
+        data_tests: [unique, not_null]
+      - name: player_name
+        data_tests: [not_null]
+      - name: bats
+        description: "L, R or S (switch hitter)."
+        data_tests:
+          - accepted_values: {arguments: {values: ['L', 'R', 'S']}}
+      - name: throws
+        data_tests:
+          - accepted_values: {arguments: {values: ['L', 'R', 'S']}}
+
+  - name: stg_games
+    description: One row per game in the season from gold.dim_game.
+    columns:
+      - name: game_pk
+        data_tests: [unique, not_null]
+      - name: home_team
+        data_tests: [not_null]
+      - name: away_team
+        data_tests: [not_null]

@@ -1,0 +1,13 @@
+# Connection settings come from the same environment variables as the Phase 1 jobs (localhost defaults).
+statcast:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST', 'localhost') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5432') | as_number }}"
+      user: "{{ env_var('POSTGRES_USER', 'statcast') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD', 'statcast') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'statcast') }}"
+      schema: analytics   # only used by objects without a custom schema; models set staging/intermediate/marts
+      threads: 4

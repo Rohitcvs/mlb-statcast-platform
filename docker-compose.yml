@@ -96,6 +96,28 @@ services:
       postgres:
         condition: service_healthy
 
+  # Phase 2: dbt builds staging / intermediate / marts schemas on top of gold.
+  #   docker compose run --rm dbt build
+  #   docker compose run --rm dbt docs generate
+  #   docker compose run --rm --service-ports dbt docs serve --host 0.0.0.0 --port 8080
+  dbt:
+    build: ./dbt
+    image: mlb-statcast-dbt:0.2.0
+    profiles: ["jobs"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+    volumes:
+      - ./dbt:/usr/app/dbt
+    ports:
+      - "${DBT_DOCS_PORT:-8080}:8080"   # only published with `run --service-ports` (for docs serve)
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   rustfs_data:
   postgres_data:

@@ -1,0 +1,3 @@
+# dbt Core plus the PostgreSQL adapter, pinned like every other dependency in this repo.
+dbt-core==1.12.8
+dbt-postgres==1.11.0
