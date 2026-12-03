@@ -3,4 +3,5 @@ boto3==1.44.18
 pandas==3.1.2
 pyarrow==26.0.1
 psycopg[binary]==3.3.9
+PyYAML==6.0.4
 requests==2.34.2

@@ -7,3 +7,5 @@
 .ruff_cache
 tests
 data
+dbt/target
+dbt/logs

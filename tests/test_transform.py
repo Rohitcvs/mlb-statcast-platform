@@ -180,3 +180,46 @@ def test_violations_cover_every_non_parse_rule(raw):
 def test_missing_curated_column_fails_loudly(raw):
     with pytest.raises(ValueError, match="launch_speed"):
         build_silver(raw({}).drop(columns=["launch_speed"]))
+
+
+# ---------------------------------------------------------------- the data contract inside transform
+
+
+def _bronze_csv(frame: pd.DataFrame) -> bytes:
+    from quality.contract import load_contract
+
+    for column in sorted(load_contract().unused):
+        frame[column] = ""
+    return frame.to_csv(index=False).encode()
+
+
+def test_a_day_that_breaks_the_contract_writes_nothing(raw, s3):
+    from datetime import date
+
+    from common import storage
+    from transform.build_silver import process_day
+
+    day = date(2026, 4, 1)
+    bronze = raw({}).rename(columns={"balls": "ball_count"})
+    s3.put_object("bronze", storage.partition_key("statcast", day, "statcast.csv"), _bronze_csv(bronze))
+    outcome = process_day(s3, day)
+    assert outcome.silver is None and outcome.report.blocked
+    assert [k for (bucket, k) in s3.objects if bucket == "silver"] == []  # no Silver, so load can't pick it up
+    assert any(r.check_name == "schema_drift.missing_required" and r.status == "fail" for r in outcome.results)
+
+
+def test_a_day_with_a_new_column_is_built_and_reports_the_warning(raw, s3):
+    from datetime import date
+
+    from common import storage
+    from transform.build_silver import process_day
+
+    day = date(2026, 4, 1)
+    bronze = raw({})
+    bronze["pitch_tempo"] = "17.2"
+    s3.put_object("bronze", storage.partition_key("statcast", day, "statcast.csv"), _bronze_csv(bronze))
+    outcome = process_day(s3, day)
+    assert outcome.silver is not None and len(outcome.silver.valid) == 1
+    statuses = {r.check_name: r.status for r in outcome.results}
+    assert statuses["schema_drift.new_column"] == "warn"
+    assert statuses["row_rules.quarantine"] == "pass"

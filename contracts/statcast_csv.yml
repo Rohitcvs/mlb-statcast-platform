@@ -1,0 +1,191 @@
+# Data contract: the Baseball Savant Statcast search CSV (type=details), one file per game date in Bronze
+# (s3://bronze/statcast/game_date=YYYY-MM-DD/statcast.csv). quality/contract.py checks every file against it
+# BEFORE Silver is built.
+#
+# A contract describes the SHAPE of the data: which columns exist, their types, whether they may be empty and
+# which values a column can hold by definition. Row-level quality rules (transform/quality_rules.py) judge the
+# VALUES in each row ("is 140 mph plausible?"). The contract is checked once per file and can stop the whole
+# file; a rule is checked per row and can only quarantine or flag that row.
+#
+# Column classes
+#   required  the pipeline can't produce correct Gold or marts without it (keys, game state, outcomes, wOBA
+#             inputs, the score used by the completeness check). Missing or retyped -> ERROR, the day stops.
+#   optional  enrichment: if it disappears or changes type, the day still loads with that column as NULL and a
+#             WARN (counts and rate stats stay right; only averages such as velocity go NULL).
+#   unused    in the export but not read by the pipeline. Listed so a NEW column can be told apart from a
+#             known one. Missing -> WARN (harmless to us, but the export changed).
+#
+# Types: int, float, str, date (YYYY-MM-DD). A float column accepts whole numbers (Savant writes 92 for 92.0).
+# Domains: `allowed` (a set) or `min`/`max` (inclusive). Empty values are judged only by `nullable`.
+#
+# How to change this contract safely (what a real team does)
+#   1. Treat it like an API: the producer (here, Savant) can't be asked, so changes follow drift reports in
+#      dq.check_results / dq.schema_snapshots, never guesses.
+#   2. Bump the version with semantic versioning: PATCH = docs only; MINOR = backwards compatible (new optional
+#      column, a wider domain, required -> optional); MAJOR = breaking (remove or rename a required column,
+#      narrow a type or domain, optional -> required).
+#   3. Change it in a pull request together with the code that needs it, with a changelog line below; CI runs
+#      the contract tests and the dbt build against the fixture.
+#   4. For a MAJOR change, update the consumers first (Silver typing, Gold migration, dbt models), then the
+#      contract, and re-run the affected dates.
+#
+# Changelog
+#   1.0.0  2026-12-02  First version. Measured on the 2026 regular season: 184 files, 716,792 rows, one header
+#                      (119 columns) on every day, zero domain violations, zero type deviations.
+
+contract: statcast_csv
+version: 1.0.0
+source: https://baseballsavant.mlb.com/csv-docs
+
+policy:
+  # A column's observed type is the narrowest type at least this share of its non-empty values parse as. One
+  # stray value ("fast" in release_speed) is a row problem the rules quarantine; a column that stops being
+  # numeric is drift. 2026: every column conformed 100% on every day.
+  type_inference_min_share: 0.99
+  # Share of a file's rows that may break a column's nullable/domain promise before the contract fails the file
+  # (required column) instead of warning. Above it the column's meaning has changed (e.g. balls reported after
+  # the pitch would put a 4 in ~3% of rows). 2026: 0 violations on every day.
+  max_violation_rate: 0.01
+
+columns:
+  # --- Natural key: one pitch = (game, plate appearance in the game, pitch within the plate appearance) -------
+  - {name: game_pk, type: int, required: true, nullable: false, min: 1}
+  - {name: game_date, type: date, required: true, nullable: false}
+  - {name: at_bat_number, type: int, required: true, nullable: false, min: 1}
+  - {name: pitch_number, type: int, required: true, nullable: false, min: 1}
+  # --- Who ------------------------------------------------------------------------------------------------------
+  - {name: pitcher, type: int, required: true, nullable: false}
+  - {name: batter, type: int, required: true, nullable: false}
+  - {name: fielder_2, type: int, required: false, nullable: true, description: "catcher"}
+  - {name: p_throws, type: str, required: true, nullable: false, allowed: [L, R]}
+  - {name: stand, type: str, required: true, nullable: false, allowed: [L, R],
+     description: "side the batter stood on for this pitch (switch hitters change)"}
+  # --- Game state before the pitch ----------------------------------------------------------------------------
+  - {name: home_team, type: str, required: true, nullable: false}
+  - {name: away_team, type: str, required: true, nullable: false}
+  - {name: inning, type: int, required: true, nullable: false, min: 1}
+  - {name: inning_topbot, type: str, required: true, nullable: false, allowed: [Top, Bot]}
+  - {name: outs_when_up, type: int, required: true, nullable: false, min: 0, max: 2}
+  - {name: balls, type: int, required: true, nullable: false, min: 0, max: 3}
+  - {name: strikes, type: int, required: true, nullable: false, min: 0, max: 2}
+  - {name: home_score, type: int, required: true, nullable: false, min: 0}
+  - {name: away_score, type: int, required: true, nullable: false, min: 0}
+  - {name: bat_score, type: int, required: true, nullable: false, min: 0,
+     description: "batting team's score before the pitch"}
+  - {name: post_bat_score, type: int, required: true, nullable: false, min: 0,
+     description: "batting team's score after the play on this pitch (runs = post - pre)"}
+  - {name: on_1b, type: int, required: false, nullable: true}
+  - {name: on_2b, type: int, required: false, nullable: true}
+  - {name: on_3b, type: int, required: false, nullable: true}
+  # --- The pitch itself -------------------------------------------------------------------------------------------
+  - {name: pitch_type, type: str, required: true, nullable: true,
+     allowed: [FF, SI, FC, SL, ST, SV, CU, KC, CS, CH, FS, FO, SC, KN, EP, FA, PO, UN],
+     description: "FF four-seam, SI sinker, SL slider, CH changeup, CU curveball, EP eephus, ... (SC screwball: earlier seasons)"}
+  - {name: pitch_name, type: str, required: false, nullable: true}
+  - {name: release_speed, type: float, required: false, nullable: true, description: "mph out of the hand"}
+  - {name: effective_speed, type: float, required: false, nullable: true,
+     description: "mph adjusted for extension (how fast it looks to the hitter)"}
+  - {name: release_spin_rate, type: float, required: false, nullable: true, description: "rpm"}
+  - {name: spin_axis, type: float, required: false, nullable: true, description: "degrees, 180 = pure backspin"}
+  - {name: release_extension, type: float, required: false, nullable: true,
+     description: "feet in front of the rubber at release"}
+  - {name: release_pos_x, type: float, required: false, nullable: true}
+  - {name: release_pos_z, type: float, required: false, nullable: true}
+  - {name: pfx_x, type: float, required: false, nullable: true, description: "horizontal movement vs. a spinless pitch, feet"}
+  - {name: pfx_z, type: float, required: false, nullable: true, description: "vertical movement vs. a spinless pitch, feet"}
+  - {name: plate_x, type: float, required: false, nullable: true,
+     description: "where it crossed the plate, feet from center (catcher's view)"}
+  - {name: plate_z, type: float, required: false, nullable: true, description: "height at the plate, feet"}
+  - {name: sz_top, type: float, required: false, nullable: true}
+  - {name: sz_bot, type: float, required: false, nullable: true}
+  - {name: zone, type: int, required: false, nullable: true, allowed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14],
+     description: "1-9 strike zone grid, 11-14 outside it (there is no zone 10)"}
+  # --- Outcome ----------------------------------------------------------------------------------------------------
+  - {name: type, type: str, required: true, nullable: false, allowed: [B, S, X],
+     description: "B ball, S strike (incl. fouls), X ball in play"}
+  - {name: description, type: str, required: true, nullable: false,
+     description: "pitch result: ball, called_strike, foul, hit_into_play, ... (vocabulary checked per row by the rules)"}
+  - {name: events, type: str, required: true, nullable: true,
+     description: "plate-appearance result on its last pitch: single, strikeout, ..."}
+  - {name: bb_type, type: str, required: true, nullable: true, allowed: [ground_ball, line_drive, fly_ball, popup]}
+  - {name: launch_speed, type: float, required: true, nullable: true, description: "exit velocity, mph"}
+  - {name: launch_angle, type: float, required: true, nullable: true, description: "degrees"}
+  - {name: launch_speed_angle, type: int, required: true, nullable: true, min: 1, max: 6,
+     description: "1 weak ... 6 barrel"}
+  - {name: hit_distance_sc, type: float, required: false, nullable: true, description: "feet"}
+  - {name: estimated_ba_using_speedangle, type: float, required: false, nullable: true, description: "xBA"}
+  - {name: estimated_woba_using_speedangle, type: float, required: true, nullable: true, description: "xwOBA"}
+  - {name: woba_value, type: float, required: true, nullable: true}
+  - {name: woba_denom, type: float, required: true, nullable: true, allowed: [0, 1]}
+  - {name: babip_value, type: float, required: true, nullable: true}
+  - {name: iso_value, type: float, required: true, nullable: true}
+  - {name: delta_run_exp, type: float, required: false, nullable: true,
+     description: "change in run expectancy caused by this pitch"}
+
+# In the 2026 export but not read by the pipeline (119 - 54 = 65 columns).
+unused:
+  - player_name
+  - spin_dir
+  - spin_rate_deprecated
+  - break_angle_deprecated
+  - break_length_deprecated
+  - des
+  - game_type
+  - hit_location
+  - game_year
+  - hc_x
+  - hc_y
+  - tfs_deprecated
+  - tfs_zulu_deprecated
+  - umpire
+  - sv_id
+  - vx0
+  - vy0
+  - vz0
+  - ax
+  - ay
+  - az
+  - fielder_3
+  - fielder_4
+  - fielder_5
+  - fielder_6
+  - fielder_7
+  - fielder_8
+  - fielder_9
+  - release_pos_y
+  - fld_score
+  - post_away_score
+  - post_home_score
+  - post_fld_score
+  - if_fielding_alignment
+  - of_fielding_alignment
+  - delta_home_win_exp
+  - bat_speed
+  - swing_length
+  - miss_distance
+  - estimated_slg_using_speedangle
+  - delta_pitcher_run_exp
+  - hyper_speed
+  - home_score_diff
+  - bat_score_diff
+  - home_win_exp
+  - bat_win_exp
+  - age_pit_legacy
+  - age_bat_legacy
+  - age_pit
+  - age_bat
+  - n_thruorder_pitcher
+  - n_priorpa_thisgame_player_at_bat
+  - pitcher_days_since_prev_game
+  - batter_days_since_prev_game
+  - pitcher_days_until_next_game
+  - batter_days_until_next_game
+  - api_break_z_with_gravity
+  - api_break_x_arm
+  - api_break_x_batter_in
+  - arm_angle
+  - attack_angle
+  - attack_direction
+  - swing_path_tilt
+  - intercept_ball_minus_batter_pos_x_inches
+  - intercept_ball_minus_batter_pos_y_inches

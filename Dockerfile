@@ -14,5 +14,7 @@ COPY extract extract
 COPY transform transform
 COPY load load
 COPY sql sql
+COPY quality quality
+COPY contracts contracts
 
 CMD ["python", "--version"]
