@@ -24,8 +24,10 @@
     count(*) filter (where is_sac_fly)               as {{ p }}sf,
     count(*) filter (where is_sac_bunt)              as {{ p }}sh,
     coalesce(sum(total_bases), 0)                    as {{ p }}tb,
-    sum(woba_numerator)                              as {{ p }}woba_numerator,
-    sum(xwoba_numerator)                             as {{ p }}xwoba_numerator,
+    -- Summed as numeric: woba values are float4, and a float4 sum keeps ~7 digits, so a season total (~57,000)
+    -- drifted by ~0.5 with row order. numeric sums of the exact 0.9 / 1.25 / ... weights are exact and repeatable.
+    sum(woba_numerator::numeric)                     as {{ p }}woba_numerator,
+    sum(xwoba_numerator::numeric)                    as {{ p }}xwoba_numerator,
     sum(woba_denom)                                  as {{ p }}woba_denominator
 {%- endmacro %}
 

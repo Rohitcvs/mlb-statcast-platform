@@ -54,9 +54,9 @@ models:
       - name: tb
         data_type: bigint
       - name: woba_numerator
-        data_type: real
+        data_type: numeric
       - name: xwoba_numerator
-        data_type: real
+        data_type: numeric
       - name: woba_denominator
         data_type: bigint
       - name: avg
@@ -229,9 +229,9 @@ models:
         data_type: numeric
         description: Barrels per batted-ball event. A barrel is the ideal exit velocity + launch angle combination.
       - name: woba_numerator
-        data_type: real
+        data_type: numeric
       - name: xwoba_numerator
-        data_type: real
+        data_type: numeric
       - name: woba_denominator
         data_type: bigint
       - name: is_qualified
