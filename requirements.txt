@@ -1,0 +1,6 @@
+# Runtime dependencies, pinned to exact versions so every build is reproducible.
+boto3==1.44.18
+pandas==3.1.2
+pyarrow==26.0.1
+psycopg[binary]==3.3.9
+requests==2.34.2

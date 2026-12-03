@@ -1,0 +1,101 @@
+# Pinned so network and volume names don't depend on the checkout folder name
+name: mlb-statcast-platform
+
+# Shared settings for the three batch jobs (they all use the same Python image)
+x-job: &job
+  build: .
+  image: mlb-statcast-jobs:0.1.0
+  profiles: ["jobs"]
+  environment:
+    S3_ENDPOINT: http://rustfs:9000
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    POSTGRES_DB: ${POSTGRES_DB:-statcast}
+    POSTGRES_USER: ${POSTGRES_USER:-statcast}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+    MLB_SEASON: ${MLB_SEASON:-2026}
+  depends_on:
+    create-buckets:
+      condition: service_completed_successfully
+
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    ports:
+      - "${RUSTFS_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+    volumes:
+      - rustfs_data:/data
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17.12-alpine3.24
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # One-shot: wait for RustFS, then make sure the buckets exist (safe to run repeatedly)
+  create-buckets:
+    image: amazon/aws-cli:2.43.2
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until aws --endpoint-url http://rustfs:9000 s3 ls > /dev/null 2>&1; do
+          echo "Waiting for RustFS..."
+          sleep 2
+        done
+        for b in bronze silver; do
+          if aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$b" > /dev/null 2>&1; then
+            echo "Bucket $$b already exists"
+          else
+            aws --endpoint-url http://rustfs:9000 s3 mb "s3://$$b" || exit 1
+          fi
+        done
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on:
+      - rustfs
+
+  # Batch jobs: docker compose run --rm <job> [--start-date YYYY-MM-DD --end-date YYYY-MM-DD]
+  extract:
+    <<: *job
+    entrypoint: ["python", "extract/extract_statcast.py"]
+
+  transform:
+    <<: *job
+    entrypoint: ["python", "transform/build_silver.py"]
+
+  load:
+    <<: *job
+    entrypoint: ["python", "load/load_postgres.py"]
+    depends_on:
+      create-buckets:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+volumes:
+  rustfs_data:
+  postgres_data:

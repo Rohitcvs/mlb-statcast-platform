@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Pipeline scripts are run as `python extract/extract_statcast.py`, not installed; let tests import them from the repo root.
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: pycodestyle errors and pyflakes; I: import sorting
+select = ["E", "F", "I"]
