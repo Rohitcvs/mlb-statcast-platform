@@ -27,6 +27,7 @@ DAY = date(2026, 4, 1)
 def conn():
     with psycopg.connect(DSN, autocommit=True) as conn:
         conn.execute("DROP SCHEMA IF EXISTS gold CASCADE")
+        conn.execute("DROP SCHEMA IF EXISTS dq CASCADE")
         conn.execute("DROP TABLE IF EXISTS public.schema_migrations")
         migrate(conn)
         with conn.cursor() as cur:
@@ -53,7 +54,7 @@ THREE_PITCHES = ({}, {"pitch_number": "2", "release_speed": "96.0"}, {"at_bat_nu
 def test_migrations_are_recorded_and_not_reapplied(conn):
     assert migrate(conn) == []
     versions = [r[0] for r in conn.execute("SELECT version FROM public.schema_migrations ORDER BY 1")]
-    assert versions == ["001", "002", "003", "004"]
+    assert versions == ["001", "002", "003", "004", "005"]
 
 
 def test_edited_migration_is_detected(conn, tmp_path):
