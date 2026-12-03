@@ -53,7 +53,7 @@ THREE_PITCHES = ({}, {"pitch_number": "2", "release_speed": "96.0"}, {"at_bat_nu
 def test_migrations_are_recorded_and_not_reapplied(conn):
     assert migrate(conn) == []
     versions = [r[0] for r in conn.execute("SELECT version FROM public.schema_migrations ORDER BY 1")]
-    assert versions == ["001", "002"]
+    assert versions == ["001", "002", "003"]
 
 
 def test_edited_migration_is_detected(conn, tmp_path):
@@ -101,3 +101,15 @@ def test_dim_game_gets_venue_from_schedule(conn):
         "NYY",
         "T-Mobile Park",
     )
+
+
+def test_warning_flags_reach_gold_and_update_on_reload(conn):
+    load(conn, silver({}, {"pitch_number": "2", "release_speed": "33.0", "pitch_type": "EP"}))
+    flags = dict(conn.execute("SELECT pitch_number, qc_flags FROM gold.fact_pitch").fetchall())
+    assert flags == {1: [], 2: ["slow_pitch"]}  # the slow pitch is kept, not quarantined
+
+    # A correction that also changes the spin adds a flag: the row is updated, not duplicated.
+    stats = load(conn, silver({}, {"pitch_number": "2", "release_speed": "33.0", "release_spin_rate": "250"}))
+    assert stats["updated"] == 1 and table_counts(conn)["fact_pitch"] == 2
+    row = conn.execute("SELECT qc_flags FROM gold.fact_pitch WHERE pitch_number = 2").fetchone()
+    assert row == (["slow_pitch", "unusual_spin"],)

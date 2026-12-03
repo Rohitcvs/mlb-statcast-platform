@@ -18,6 +18,7 @@ import logging
 from collections.abc import Iterable
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import psycopg
 from psycopg import sql
@@ -85,6 +86,7 @@ FACT_COLUMNS: dict[str, str] = {
     "babip_value": "babip_value",
     "iso_value": "iso_value",
     "delta_run_exp": "delta_run_exp",
+    "qc_flags": "qc_flags",  # WARN data-quality rules this pitch tripped (text[]; migration 003)
 }
 FACT_KEY = ["game_pk", "at_bat_number", "pitch_number"]
 GAME_COLUMNS = ["game_pk", "game_date", "home_team", "away_team", "venue"]
@@ -138,7 +140,9 @@ def records(df: pd.DataFrame) -> list[tuple]:
 
 
 def _python(value):
-    """numpy scalars -> plain Python values, which psycopg knows how to send."""
+    """numpy values -> plain Python values, which psycopg knows how to send (arrays become lists -> text[])."""
+    if isinstance(value, np.ndarray):
+        return value.tolist()
     return value.item() if hasattr(value, "item") else value
 
 
