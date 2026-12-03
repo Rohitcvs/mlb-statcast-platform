@@ -41,6 +41,17 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Apply migrations to an empty database (the second run must be a no-op)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          POSTGRES_HOST: localhost
+          POSTGRES_DB: statcast_test
+          POSTGRES_USER: statcast
+          POSTGRES_PASSWORD: statcast
+        run: |
+          python load/migrate.py
+          python load/migrate.py 2>&1 | tee rerun.log
+          grep -q "Schema is up to date" rerun.log
       - name: Unit and integration tests (pytest)
         run: pytest -v
 
