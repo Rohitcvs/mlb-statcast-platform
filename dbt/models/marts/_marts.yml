@@ -1,0 +1,176 @@
+version: 2
+
+models:
+  - name: mart_league_season
+    description: >
+      League totals for the season (one row): the baseline every player is compared against, the FIP constant,
+      and the values the warn-severity tests check.
+    columns:
+      - name: season
+        data_tests: [unique, not_null]
+      - name: ip_per_game
+        description: "Innings pitched per game by both teams combined; about 17.7-17.9 in a normal season (walk-offs and home teams not batting in the 9th make it < 18)."
+      - name: ra9
+        description: "League runs (earned or not) per 9 innings: 9 x runs / IP."
+      - name: fip_constant
+        description: >
+          RA9-scaled FIP constant: league RA9 - (13 x HR + 3 x (BB + HBP) - 2 x K) / IP. It makes league FIP equal
+          league RA9. FanGraphs uses league ERA instead of RA9, so its constant (about 3.1) and every FIP it
+          publishes are about 0.3-0.4 runs lower than ours. Statcast has no earned-run flag, so ERA can't be
+          computed from this data.
+
+  - name: mart_hitter_season
+    description: >
+      One row per hitter for the season. All rates are fractions (0.254 means 25.4%). Qualified = at least 502
+      plate appearances (3.1 per team game); unqualified hitters stay in the table, filter with is_qualified.
+    columns:
+      - name: player_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: pa
+        description: "Plate appearances: every completed trip to the plate."
+      - name: ab
+        description: "At bats: PA minus walks, HBP, sacrifices and catcher's interference."
+      - name: h
+        description: "Hits: singles + doubles + triples + home runs."
+      - name: bb
+        description: "Walks, including intentional walks (ibb)."
+      - name: so
+        description: "Strikeouts."
+      - name: avg
+        description: "Batting average = H / AB. How often an at bat ends in a hit."
+      - name: obp
+        description: "On-base percentage = (H + BB + HBP) / (AB + BB + HBP + SF). How often a hitter reaches base."
+      - name: slg
+        description: "Slugging = total bases / AB. Average bases per at bat; rewards extra-base hits."
+      - name: ops
+        description: "OBP + SLG. A quick, popular (if crude) summary of offense."
+      - name: iso
+        description: "Isolated power = SLG - AVG = (TB - H) / AB. Extra bases per at bat: raw power."
+      - name: babip
+        description: "Batting average on balls in play = (H - HR) / (AB - K - HR + SF). League average is about .290; big deviations often regress (luck, defense, speed)."
+      - name: k_pct
+        description: "Strikeout rate = SO / PA."
+      - name: bb_pct
+        description: "Walk rate = BB / PA."
+      - name: woba
+        description: >
+          Weighted on-base average = sum(woba_value) / sum(woba_denom). Each way of reaching base is weighted by
+          the runs it is worth on average (a home run about 2x a single), so wOBA measures total offensive
+          value on an OBP-like scale. Savant puts the season's weight on every PA (woba_value), so the linear
+          weights don't need to be hardcoded or re-derived here.
+      - name: xwoba
+        description: >
+          Expected wOBA: the same formula, but each batted ball is credited with what balls with its exit
+          velocity and launch angle are usually worth (estimated_woba_using_speedangle) instead of its actual
+          result. Walks, HBP and strikeouts keep their actual value. It measures contact quality while removing
+          defense, park and luck.
+      - name: woba_minus_xwoba
+        description: "wOBA - xwOBA. Positive = results better than contact quality suggests (lucky or skills xwOBA misses such as speed); negative = unlucky."
+      - name: bbe
+        description: "Tracked batted-ball events (balls in play with a measured exit velocity)."
+      - name: avg_exit_velo
+        description: "Average exit velocity on batted-ball events, mph."
+      - name: hard_hit_pct
+        description: "Share of batted-ball events hit 95+ mph."
+      - name: barrel_pct
+        description: "Barrels per batted-ball event. A barrel is the ideal exit velocity + launch angle combination."
+      - name: is_qualified
+        description: "PA >= 502 (var qualified_pa)."
+
+  - name: mart_pitcher_season
+    description: >
+      One row per pitcher for the season. Qualified = at least 162 innings (1 per team game).
+      Stats are credited to the pitcher who threw the final pitch of each PA.
+    columns:
+      - name: player_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: batters_faced
+        description: "Plate appearances against the pitcher (TBF)."
+      - name: outs_recorded
+        description: "Outs made while the pitcher was on the mound (int_pitches.outs_recorded): includes double plays, triple plays and baserunning outs."
+      - name: ip
+        description: "Innings pitched as a number: outs / 3 (20 outs = 6.67)."
+      - name: ip_display
+        description: "Innings pitched in baseball notation: 20 outs = '6.2' (six innings and two outs)."
+      - name: pitch_records
+        description: "All Statcast rows for the pitcher, including automatic balls/strikes."
+      - name: pitches_thrown
+        description: "Actual pitches (excludes automatic balls/strikes)."
+      - name: k_pct
+        description: "Strikeouts / batters faced."
+      - name: bb_pct
+        description: "Walks (incl. intentional) / batters faced."
+      - name: k_minus_bb_pct
+        description: "K% - BB%: one of the most predictive simple pitching stats (dominance minus wildness)."
+      - name: fip
+        description: >
+          Fielding Independent Pitching = (13 x HR + 3 x (BB + HBP) - 2 x K) / IP + constant. It only uses outcomes
+          the pitcher controls (no defense or batted-ball luck): home runs hurt most, walks hurt, strikeouts help.
+          Here the constant scales FIP to league RA9 (all runs per 9), not ERA, because Statcast has no earned runs.
+      - name: xwoba_allowed
+        description: "Expected wOBA of the batters faced (see mart_hitter_season.xwoba). Lower is better."
+      - name: hard_hit_pct_allowed
+        description: "Share of batted balls allowed at 95+ mph."
+      - name: barrel_pct_allowed
+        description: "Barrels allowed per batted-ball event."
+      - name: is_qualified
+        description: "IP >= 162 (var qualified_ip)."
+
+  - name: mart_pitch_arsenal
+    description: One row per pitcher and pitch type for the season (thrown pitches only).
+    columns:
+      - name: arsenal_id
+        data_tests: [unique, not_null]
+      - name: player_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: usage_pct
+        description: "Share of the pitcher's thrown pitches that are this type."
+      - name: avg_velo
+        description: "Average release speed, mph."
+      - name: avg_spin
+        description: "Average spin rate, rpm."
+      - name: avg_horizontal_break_in
+        description: "Average horizontal movement vs. a spinless pitch, inches, catcher's view. For a right-hander, negative = arm-side run (sinkers, changeups), positive = glove-side sweep (sliders, sweepers); mirrored for left-handers."
+      - name: avg_induced_vertical_break_in
+        description: "Average vertical movement vs. a spinless pitch, inches. Four-seamers ride (positive), curveballs drop (negative)."
+      - name: whiff_pct
+        description: "Whiffs / swings: how often batters miss when they swing at it."
+      - name: csw_pct
+        description: "Called strikes + whiffs, divided by pitches. Measures how often a pitch wins the pitch outright; about 0.28-0.30 is league average."
+      - name: xwoba_on_contact
+        description: "Average expected wOBA of balls put in play against it (xwOBAcon): how hard it gets hit when it's hit."
+
+  - name: mart_team_season
+    description: >
+      One row per team. Batting stats are as the batting team, pitching stats (p_ prefix) as the fielding team,
+      using the same macros as the player marts.
+    columns:
+      - name: team
+        data_tests: [unique, not_null]
+      - name: runs_scored
+        description: "Runs scored, from bat_score changes within each half-inning."
+      - name: runs_allowed
+        description: "Runs allowed (earned or not)."
+      - name: ra9
+        description: "Runs allowed per 9 innings."
+      - name: fip
+        description: "Team FIP, RA9-scaled (see mart_league_season.fip_constant)."
+      - name: run_differential
+        description: "Runs scored - runs allowed: the best single predictor of a team's win percentage."
