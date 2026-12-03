@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Data-quality failure demos, run for real on COPIES: demo-bronze / demo-silver buckets and a statcast_demo
-# database. Real Bronze, Silver and Gold are never written.
+# database. Real Bronze, Silver and Gold are never written. Everything demo-only is deleted at the end.
 #
-#   bash demos/dq_failure_demos.sh
+#   bash demos/dq_failure_demos.sh            # KEEP_DEMO=1 to keep the demo database and buckets afterwards
 #
-# 1. Drift: a required column renamed           -> transform stops that day, nothing is loaded
-# 2. New column                                 -> WARN, the day loads
-# 3. Volume: 70% of a day's rows removed         -> volume WARNs, completeness ERRORs
-# 4. Freshness: today (offseason) -> skipped; simulated in-season date with an old watermark -> stale ERROR
+# 1-3. One pipeline run (transform -> load -> dq all) over three broken copies of real days:
+#      a required column renamed (isolated: skipped, nothing loaded), a new column (WARN, loads), and 70% of a
+#      day's rows removed (volume WARNs, completeness ERRORs). The good days load; the final gate exits 1.
+# 4.   Freshness: today (offseason) -> skipped; simulated in-season dates with an old watermark -> stale ERROR
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1   # Git Bash on Windows: don't rewrite container paths such as /tmp/...
@@ -22,28 +22,28 @@ docker compose exec -T postgres psql -U statcast -d statcast -q -c "DROP DATABAS
   -c "CREATE DATABASE statcast_demo"
 docker compose run --rm -T --entrypoint python -v "$HERE/demos:/app/demos" extract demos/prepare_dq_demos.py
 
-section "Demos 1-3: transform (contract + drift + row rules) on the three broken copies"
-docker compose run --rm -T "${DEMO_ENV[@]}" transform
-echo "transform exit code: $? (1 = at least one day stopped by the contract)"
-echo "Silver written for:"
-docker compose run --rm -T --entrypoint python "${DEMO_ENV[@]}" extract -c \
-  "from common import storage; print(storage.get_json(storage.s3_client(), 'demo-silver', '_state/last_transform_run.json'))"
-
-section "Load (only the days transform wrote)"
-docker compose run --rm -T "${DEMO_ENV[@]}" load
+section "Demos 1-3: one pipeline run, transform && load && dq all, over 2026-06-10..12"
+docker compose run --rm -T "${DEMO_ENV[@]}" transform \
+  && docker compose run --rm -T "${DEMO_ENV[@]}" load \
+  && docker compose run --rm -T "${DEMO_ENV[@]}" dq all --start-date 2026-06-10 --end-date 2026-06-12
+pipeline_exit=$?
+echo "PIPELINE EXIT CODE: $pipeline_exit (transform and load exited 0; dq all, the final gate, decides)"
+echo "Transform manifest and the isolation record:"
+docker compose run --rm -T --entrypoint python "${DEMO_ENV[@]}" extract -c "
+from common import storage
+c = storage.s3_client()
+print(storage.get_json(c, 'demo-silver', '_state/last_transform_run.json'))
+print(storage.get_json(c, 'demo-silver', '_quarantine/game_date=2026-06-10/contract_violation.json')['reason'])"
 psql_demo -c "SELECT game_date, count(*) AS pitches, count(DISTINCT game_pk) AS games
               FROM gold.fact_pitch GROUP BY 1 ORDER BY 1"
 
-section "Gold checks: completeness + volume for the three demo days"
-docker compose run --rm -T "${DEMO_ENV[@]}" dq gold --start-date 2026-06-10 --end-date 2026-06-12
-echo "dq exit code: $?"
+# Rewind the load timestamps in the COPY database, as if nothing had been loaded since July 1.
+psql_demo -q -c "UPDATE gold.fact_pitch SET loaded_at = '2026-07-01 12:00+00'" \
+  -c "UPDATE gold.dim_game SET updated_at = '2026-07-01 12:00+00'"
 
 section "Demo 4a: freshness today (offseason)"
 docker compose run --rm -T "${DEMO_ENV[@]}" dq freshness
-
-# Rewind the load timestamps in the COPY database, as if nothing had been loaded since July 1.
-psql_demo -c "UPDATE gold.fact_pitch SET loaded_at = '2026-07-01 12:00+00'" \
-  -c "UPDATE gold.dim_game SET updated_at = '2026-07-01 12:00+00'"
+echo "dq exit code: $?"
 
 section "Demo 4b: simulated 2026-07-15 (All-Star break), watermark 2026-07-01"
 docker compose run --rm -T "${DEMO_ENV[@]}" -e DBT_TARGET_PATH=/tmp/dbt-demo-target dq freshness --as-of 2026-07-15
@@ -59,3 +59,18 @@ psql_demo -c "SELECT run_at::time(0) AS run_at, layer, check_name, subject, stat
               WHERE status <> 'pass' OR check_name LIKE 'schema_drift.%'
               ORDER BY run_at, check_name, subject"
 psql_demo -c "SELECT status, count(*) FROM dq.check_results GROUP BY 1 ORDER BY 1"
+
+if [ "${KEEP_DEMO:-0}" != "1" ]; then
+  section "Cleanup: drop statcast_demo, delete the demo buckets"
+  docker compose exec -T postgres psql -U statcast -d statcast -q -c "DROP DATABASE statcast_demo"
+  docker compose run --rm -T --entrypoint python extract -c "
+from common import storage
+c = storage.s3_client()
+for bucket in ('demo-bronze', 'demo-silver'):
+    keys = [o['Key'] for page in c.get_paginator('list_objects_v2').paginate(Bucket=bucket) for o in page.get('Contents', [])]
+    for key in keys:
+        c.delete_object(Bucket=bucket, Key=key)
+    c.delete_bucket(Bucket=bucket)
+    print(f'deleted {bucket} ({len(keys)} objects)')"
+fi
+exit "$pipeline_exit"

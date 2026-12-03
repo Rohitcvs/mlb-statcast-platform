@@ -4,11 +4,16 @@
     python quality/run_checks.py gold --start-date 2026-04-01 --end-date 2026-04-30
     python quality/run_checks.py freshness                # season-aware (today); --as-of YYYY-MM-DD to simulate
     python quality/run_checks.py dbt-results              # record the last `dbt build` (tests, model contracts)
-    python quality/run_checks.py all                      # gold + freshness
+    python quality/run_checks.py all                      # the final gate: isolated days + gold + freshness
+    python quality/run_checks.py gold --season 2025       # another season, against its own schedule
 
 In Compose: docker compose run --rm dq <command> (the dq image has dbt installed for the freshness check).
 The contract and schema-drift checks run inside transform, before Silver is built.
-Exit code 1 if any check failed (status fail), so a scheduler can stop downstream work or page someone.
+
+`all` is the pipeline's final gate (extract && transform && load && dq all). Transform and load let good days
+through and isolate bad ones; `all` re-reports every day the last transform run isolated (from its manifest) as
+pipeline.isolated_partition FAIL, next to its own checks. Exit code 1 if any check failed in this run, so the
+pipeline run is marked failed and alerts fire even though the good days were loaded.
 """
 
 import argparse
@@ -31,6 +36,7 @@ from quality.results import ERROR, FAIL, PASS, SKIP, WARN, WARNED, CheckResult, 
 log = logging.getLogger("quality")
 
 WATERMARK_KEY = "_state/statcast_watermark.json"
+TRANSFORM_MANIFEST_KEY = "_state/last_transform_run.json"
 
 
 def read_schedule(client, season: int) -> dict:
@@ -45,9 +51,33 @@ def read_watermark(client) -> date | None:
     return None if state is None else parse_date(state["last_game_date"])
 
 
-def gold_checks(conn, schedule: dict, start: date | None, end: date | None) -> list[CheckResult]:
+def isolated_partitions(client) -> list[CheckResult]:
+    """Days the last transform run isolated (contract ERROR), with the reason it recorded in the quarantine."""
+    manifest = storage.get_json(client, config.SILVER_BUCKET, TRANSFORM_MANIFEST_KEY) or {}
+    results = []
+    for day in manifest.get("blocked", []):
+        violation = storage.get_json(
+            client, config.SILVER_BUCKET, f"_quarantine/game_date={day}/contract_violation.json"
+        )
+        reason = (violation or {}).get("reason", "see dq.check_results")
+        results.append(
+            CheckResult(
+                "pipeline.isolated_partition",
+                "silver",
+                day,
+                ERROR,
+                FAIL,
+                f"isolated by transform run {str(manifest.get('run_id', '?'))[:8]}: {reason}",
+                "every extracted day passes the data contract",
+                {"transform_run_id": manifest.get("run_id"), "violation": violation},
+            )
+        )
+    return results
+
+
+def gold_checks(conn, schedule: dict, season: int, start: date | None, end: date | None) -> list[CheckResult]:
     games = played_games(schedule)
-    gold = fetch_gold_games(conn)
+    gold = fetch_gold_games(conn, season)
     if not games:
         return []
     start = start or games[0].official_date
@@ -102,7 +132,7 @@ def main() -> None:
     parser.add_argument("--start-date", type=parse_date)
     parser.add_argument("--end-date", type=parse_date)
     parser.add_argument("--as-of", type=parse_date, help="freshness: pretend today is this date (simulation)")
-    parser.add_argument("--season", type=int, default=config.SEASON)
+    parser.add_argument("--season", type=int, default=config.SEASON, help="gold: which season to check")
     parser.add_argument("--dbt-target", type=Path, default=DBT_PROJECT_DIR / "target")
     args = parser.parse_args()
 
@@ -112,8 +142,10 @@ def main() -> None:
         if args.command in ("gold", "freshness", "all"):
             client = storage.s3_client()
             schedule = read_schedule(client, args.season)
+            if args.command == "all":
+                results += isolated_partitions(client)
             if args.command in ("gold", "all"):
-                results += gold_checks(conn, schedule, args.start_date, args.end_date)
+                results += gold_checks(conn, schedule, args.season, args.start_date, args.end_date)
             if args.command in ("freshness", "all"):
                 as_of = args.as_of or date.today()
                 results += check_freshness(as_of, season_dates(schedule), read_watermark(client))

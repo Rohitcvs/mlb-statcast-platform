@@ -202,10 +202,21 @@ def test_a_day_that_breaks_the_contract_writes_nothing(raw, s3):
     day = date(2026, 4, 1)
     bronze = raw({}).rename(columns={"balls": "ball_count"})
     s3.put_object("bronze", storage.partition_key("statcast", day, "statcast.csv"), _bronze_csv(bronze))
-    outcome = process_day(s3, day)
+    outcome = process_day(s3, day, run_id="run-1")
     assert outcome.silver is None and outcome.report.blocked
-    assert [k for (bucket, k) in s3.objects if bucket == "silver"] == []  # no Silver, so load can't pick it up
+    # No Silver data for the day, so load can't pick it up; only the isolation record with its reason.
+    assert [k for (bucket, k) in s3.objects if bucket == "silver"] == [
+        "_quarantine/game_date=2026-04-01/contract_violation.json"
+    ]
+    violation = s3.json("silver", "_quarantine/game_date=2026-04-01/contract_violation.json")
+    assert violation["reason"] == "schema_drift.missing_required: balls"  # too different to suggest a rename
+    assert violation["run_id"] == "run-1"
     assert any(r.check_name == "schema_drift.missing_required" and r.status == "fail" for r in outcome.results)
+
+    # Once the file is fixed, the day builds and the isolation record is removed.
+    s3.put_object("bronze", storage.partition_key("statcast", day, "statcast.csv"), _bronze_csv(raw({})))
+    assert process_day(s3, day).silver is not None
+    assert ("silver", "_quarantine/game_date=2026-04-01/contract_violation.json") not in s3.objects
 
 
 def test_a_day_with_a_new_column_is_built_and_reports_the_warning(raw, s3):

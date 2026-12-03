@@ -9,6 +9,8 @@ Per game date, in one transaction:
     3. delete that date's fact rows that are no longer in Silver (pitch removed or now quarantined)
 Players are added to dim_player first; names come from the MLB Stats API, and dim_player itself is the
 cache: only ids not already in the table are fetched, so each player is requested once.
+Every date that has valid Silver is loaded (transform leaves isolated days out of its manifest). Gold holds
+several seasons side by side; each date uses its own season's schedule for venues and official dates.
 """
 
 import argparse
@@ -269,12 +271,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--start-date", type=parse_date)
     parser.add_argument("--end-date", type=parse_date)
-    parser.add_argument("--season", type=int, default=config.SEASON)
     args = parser.parse_args()
 
     client = storage.s3_client()
-    schedule_body = storage.get_bytes(client, config.BRONZE_BUCKET, f"schedule/season={args.season}/schedule.json")
-    schedule = played_games(json.loads(schedule_body)) if schedule_body else []
+    days = dates_to_load(client, args.start_date, args.end_date)
+    schedule = []
+    for season in sorted({d.year for d in days}):
+        body = storage.get_bytes(client, config.BRONZE_BUCKET, f"schedule/season={season}/schedule.json")
+        schedule += played_games(json.loads(body)) if body else []
     venues = {g.game_pk: g.venue for g in schedule}
     schedule_dates = {g.game_pk: g.official_date for g in schedule}
 
@@ -284,7 +288,7 @@ def main() -> None:
     # (one per game date), instead of a savepoint inside one giant implicit transaction.
     with psycopg.connect(config.postgres_conninfo(), autocommit=True) as conn:
         migrate(conn)
-        for day in dates_to_load(client, args.start_date, args.end_date):
+        for day in days:
             day_df = read_silver_day(client, day)
             if day_df is None:
                 continue

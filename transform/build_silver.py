@@ -1,10 +1,12 @@
 """Transform: Bronze CSV -> typed, deduplicated, validated Silver Parquet (+ quarantine).
 
 Before anything is built, each Bronze file is checked against its data contract (contracts/statcast_csv.yml,
-quality/contract.py). A file that breaks it (a required column missing, renamed or retyped) stops its day:
-no Silver is written and the day is left out of the run manifest, so load never sees it and Gold keeps the
-last good version. Row-level data-quality rules, thresholds and severities are in transform/quality_rules.py.
-Contract, drift and row-rule results go to dq.check_results; the observed schema to dq.schema_snapshots.
+quality/contract.py). Partition-level isolation: a file that breaks it (a required column missing, renamed or
+retyped) is isolated, the other days carry on. For an isolated day no Silver is written, the reason is written
+to s3://silver/_quarantine/game_date=.../contract_violation.json, the day is listed under "blocked" in the run
+manifest (so load never sees it and Gold keeps the last good version), and its FAIL goes to dq.check_results,
+where the final `dq all` gate turns it into a failed pipeline run. Row-level data-quality rules, thresholds and
+severities are in transform/quality_rules.py. The observed schema per day goes to dq.schema_snapshots.
 
     python transform/build_silver.py                                    # dates from the last extract run
     python transform/build_silver.py --start-date 2026-03-25 --end-date 2026-03-31
@@ -12,16 +14,17 @@ Contract, drift and row-rule results go to dq.check_results; the observed schema
 Silver layout:
     s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet       kept rows + `qc_flags` (WARN rules), one per day
     s3://silver/_quarantine/game_date=YYYY-MM-DD/quarantine.parquet  rejected rows + `reason` (ERROR rules)
-    s3://silver/_state/last_transform_run.json                       dates written (load's default input)
+    s3://silver/_quarantine/game_date=YYYY-MM-DD/contract_violation.json  why a whole day was isolated
+    s3://silver/_state/last_transform_run.json                       dates written (load's input), dates blocked, run_id
 
-Each day's files are fully rewritten on every run, so reruns are idempotent. Exit code 1 if any day was stopped
-by the contract (the other days are still written, so load can run on them).
+Each day's files are fully rewritten on every run, so reruns are idempotent. Exit code 0 when the run itself
+completed, even if days were isolated (they are recorded as FAIL and reported by `dq all`, the final gate);
+a crash still exits non-zero.
 """
 
 import argparse
 import io
 import logging
-import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -174,7 +177,11 @@ def row_rules_result(day: SilverDay, subject: str) -> CheckResult:
     )
 
 
-def process_day(client, day: date) -> DayOutcome | None:
+def violation_key(day: date) -> str:
+    return storage.partition_key("_quarantine", day, "contract_violation.json")
+
+
+def process_day(client, day: date, run_id: str = "") -> DayOutcome | None:
     body = storage.get_bytes(client, config.BRONZE_BUCKET, storage.partition_key("statcast", day, "statcast.csv"))
     if body is None:
         log.info("Silver %s: no Bronze file (no games that day), skipped", day)
@@ -194,7 +201,25 @@ def process_day(client, day: date) -> DayOutcome | None:
             CONTRACT.version,
             ", ".join(f"{r.check_name} ({r.observed})" for r in report.failures),
         )
+        storage.put_json(
+            client,
+            config.SILVER_BUCKET,
+            violation_key(day),
+            {
+                "game_date": day.isoformat(),
+                "reason": "; ".join(f"{r.check_name}: {r.observed}" for r in report.failures),
+                "contract_version": CONTRACT.version,
+                "bronze_rows": len(raw),
+                "run_id": run_id,
+                "failures": [
+                    {"check": r.check_name, "observed": r.observed, "details": r.details} for r in report.failures
+                ],
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
         return DayOutcome(day=day, report=report, silver=None, bronze_rows=len(raw))
+
+    storage.delete(client, config.SILVER_BUCKET, violation_key(day))  # the day passes now: clear an old isolation
 
     result = build_silver(raw, frozenset(report.null_columns))
 
@@ -263,13 +288,14 @@ def main() -> None:
 
     client = storage.s3_client()
     days = dates_to_process(client, args.start_date, args.end_date)
+    run_id = new_run_id()
     written: list[str] = []
     blocked: list[str] = []
     checks: list[CheckResult] = []
     schemas: dict[str, dict] = {}
     totals, errors, warnings = Counter(), Counter(), Counter()
     for day in days:
-        outcome = process_day(client, day)
+        outcome = process_day(client, day, run_id)
         if outcome is None:
             continue
         checks.extend(outcome.results)
@@ -293,7 +319,12 @@ def main() -> None:
         client,
         config.SILVER_BUCKET,
         "_state/last_transform_run.json",
-        {"dates": written, "blocked": blocked, "finished_at": datetime.now(timezone.utc).isoformat()},
+        {
+            "dates": written,
+            "blocked": blocked,
+            "run_id": run_id,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        },
     )
     log.info("%s", summary(totals, errors, warnings))
 
@@ -301,11 +332,17 @@ def main() -> None:
         migrate(conn)
         for game_date, schema in schemas.items():
             write_schema_snapshot(conn, game_date, schema)
-        record(conn, checks, new_run_id())
+        record(conn, checks, run_id)
 
     if blocked:
-        log.error("%s day(s) stopped by the data contract and not written: %s", len(blocked), ", ".join(blocked))
-        sys.exit(1)
+        # Exit 0 on purpose: the good days are in Silver and load should run on them. The isolated days are
+        # recorded as FAIL; `dq all` (the last step) reports them and fails the pipeline run.
+        log.error(
+            "%s day(s) isolated by the data contract (not written, reason in s3://%s/_quarantine/): %s",
+            len(blocked),
+            config.SILVER_BUCKET,
+            ", ".join(blocked),
+        )
 
 
 if __name__ == "__main__":

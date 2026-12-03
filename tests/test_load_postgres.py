@@ -114,3 +114,16 @@ def test_warning_flags_reach_gold_and_update_on_reload(conn):
     assert stats["updated"] == 1 and table_counts(conn)["fact_pitch"] == 2
     row = conn.execute("SELECT qc_flags FROM gold.fact_pitch WHERE pitch_number = 2").fetchone()
     assert row == (["slow_pitch", "unusual_spin"],)
+
+
+def test_gold_checks_read_one_season_at_a_time(conn):
+    """Gold holds 2025 (out-of-sample validation) next to 2026; each season is checked against its own schedule."""
+    from quality.gold_checks import fetch_gold_games
+
+    load(conn, silver(*THREE_PITCHES))  # 2026-04-01, game 823001
+    old = silver({"game_pk": "776001", "game_date": "2025-04-01"})
+    load_day(conn, date(2025, 4, 1), old, game_rows(old, {}, {}))
+    assert [g.game_pk for g in fetch_gold_games(conn, 2026)] == [823001]
+    assert [g.game_pk for g in fetch_gold_games(conn, 2025)] == [776001]
+    (g,) = fetch_gold_games(conn, 2026)
+    assert (g.pitches, g.half_innings) == (3, 1)

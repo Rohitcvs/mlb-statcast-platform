@@ -6,15 +6,16 @@ Completeness asks "is everything there that should be, and nothing that shouldn'
     completeness.final_score        the final score rebuilt from Gold's pitches differs from the official
                                     score: pitches are missing from the middle or end of the game       ERROR
 Volume asks "is the amount plausible?" (WARN: unusual is not necessarily wrong):
-    volume.game_pitches   pitches per inning played outside the range measured on 2026
+    volume.game_pitches   pitches per inning played outside the range measured on 2025
     volume.day_pitches    a day's pitch total far from (games that day x typical pitches per game)
 
 One result per check per game date (the schedule's official date); the games behind a warning or failure
 are listed in `details`.
 
-Thresholds were measured on the 2026 regular season (2,429 games, 184 dates; validation/measure_dq_thresholds.py
-reproduces them). Tukey's outer fences (Q1 - 3 x IQR, Q3 + 3 x IQR) mark "far out" values without assuming a
-bell curve; no real 2026 game or day falls outside them, so every warning is worth a look.
+Thresholds were measured on the 2025 regular season (2,430 games, 184 dates) and validated out of sample on
+2026: no 2026 game or day falls outside them (validation/measure_dq_thresholds.py --season 2025 --apply-to 2026
+reproduces both). Tukey's outer fences (Q1 - 3 x IQR, Q3 + 3 x IQR) mark "far out" values without assuming a
+bell curve, so every warning is worth a look.
 """
 
 from collections import defaultdict
@@ -26,17 +27,19 @@ from common.schedule import ScheduledGame
 from quality.results import ERROR, FAIL, PASS, WARN, WARNED, CheckResult
 
 # Per game: pitches / innings played. Rain-shortened (6-inning) and extra-inning (13-inning) games are real, so
-# raw pitch counts (2026: 201-456) can't be judged without knowing the game's length. Per inning played
+# raw pitch counts (2025: 175-459) can't be judged without knowing the game's length. Per inning played
 # (half-innings / 2; a home team that doesn't bat in the 9th has 17 half-innings) every game is comparable.
-# 2026: min 23.6, Q1 30.89, median 33.0, Q3 35.33, max 47.8 -> fences 30.89 - 3 x 4.44 and 35.33 + 3 x 4.44.
-PITCHES_PER_INNING_RANGE = (17.56, 48.67)
+# 2025: min 23.0, Q1 30.67, Q3 35.22, max 52.55 -> fences 30.67 - 3 x 4.55 and 35.22 + 3 x 4.55. The one 2025
+# game above them is real (SF 9-1 at NYY, called for rain after 5.5 innings); 2026 ranged 23.65-47.76.
+PITCHES_PER_INNING_RANGE = (17.0, 48.89)
 
 # Per day: z = (day's pitches - games x median) / (sd x sqrt(games)). Dividing by sqrt(games) makes a 1-game day
 # and a 16-game day comparable (the spread of a sum of n games grows with sqrt(n)).
-# 2026 per game: median 292 pitches, sd 34.33. Day z: min -2.03, Q1 -0.33, Q3 0.92, max 2.97 -> outer fences.
-GAME_PITCHES_MEDIAN = 292.0
-GAME_PITCHES_SD = 34.33
-DAY_Z_RANGE = (-4.06, 4.65)
+# 2025 per game: median 291 pitches, sd 34.06. Day z: min -2.11, Q1 -0.50, Q3 0.93, max 2.44 -> outer fences.
+# 2026 days with these numbers: z from -1.95 to +3.11.
+GAME_PITCHES_MEDIAN = 291.0
+GAME_PITCHES_SD = 34.06
+DAY_Z_RANGE = (-4.8, 5.24)
 
 
 @dataclass(frozen=True)
@@ -66,12 +69,14 @@ SELECT
     max(home_score + CASE WHEN inning_topbot = 'Bot' THEN post_bat_score - bat_score ELSE 0 END) AS home_final,
     max(away_score + CASE WHEN inning_topbot = 'Top' THEN post_bat_score - bat_score ELSE 0 END) AS away_final
 FROM gold.fact_pitch
+WHERE game_date BETWEEN make_date(%(season)s, 1, 1) AND make_date(%(season)s, 12, 31)
 GROUP BY game_pk
 """
 
 
-def fetch_gold_games(conn) -> list[GoldGame]:
-    return [GoldGame(*row) for row in conn.execute(GOLD_GAMES_SQL).fetchall()]
+def fetch_gold_games(conn, season: int) -> list[GoldGame]:
+    """One season's games: Gold holds several seasons, and each is checked against its own schedule."""
+    return [GoldGame(*row) for row in conn.execute(GOLD_GAMES_SQL, {"season": season}).fetchall()]
 
 
 def _result(name, subject, severity, status, observed, expected, details) -> CheckResult:
