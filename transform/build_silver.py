@@ -54,6 +54,8 @@ COLUMNS: dict[str, str] = {
     "strikes": "int",
     "home_score": "int",
     "away_score": "int",
+    "bat_score": "int",  # batting team's score before the pitch
+    "post_bat_score": "int",  # batting team's score after the play on this pitch (runs = post - pre)
     "on_1b": "int",
     "on_2b": "int",
     "on_3b": "int",

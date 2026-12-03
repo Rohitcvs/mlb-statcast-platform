@@ -52,6 +52,8 @@ FACT_COLUMNS: dict[str, str] = {
     "strikes": "strikes",
     "home_score": "home_score",
     "away_score": "away_score",
+    "bat_score": "bat_score",
+    "post_bat_score": "post_bat_score",
     "on_1b": "on_1b",
     "on_2b": "on_2b",
     "on_3b": "on_3b",
