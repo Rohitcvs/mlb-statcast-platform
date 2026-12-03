@@ -55,12 +55,58 @@ jobs:
       - name: Unit and integration tests (pytest)
         run: pytest -v
 
+  dbt:
+    name: dbt build on a one-day fixture
+    runs-on: ubuntu-latest
+    # Throwaway PostgreSQL loaded with a real one-day sample of Gold (8 games, 2,247 pitches), so the full
+    # model + test graph runs in seconds without the season's data.
+    services:
+      postgres:
+        image: postgres:17.12-alpine3.24
+        env:
+          POSTGRES_DB: statcast_ci
+          POSTGRES_USER: statcast
+          POSTGRES_PASSWORD: statcast
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U statcast -d statcast_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      POSTGRES_HOST: localhost
+      POSTGRES_DB: statcast_ci
+      POSTGRES_USER: statcast
+      POSTGRES_PASSWORD: statcast
+      DBT_PROFILES_DIR: ${{ github.workspace }}/dbt
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            dbt/requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r dbt/requirements.txt
+      - name: Migrate and load the Gold fixture
+        run: python dbt/ci/load_fixture.py
+      - name: dbt build (models + data tests; warnings allowed, errors fail the job)
+        working-directory: dbt
+        run: dbt build
+      - name: dbt docs generate
+        working-directory: dbt
+        run: dbt docs generate
+
   docker:
-    name: Build image and validate Compose
+    name: Build images and validate Compose
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Validate docker-compose.yml (all profiles)
         run: docker compose --profile jobs config --quiet
-      - name: Build job image
-        run: docker compose --profile jobs build extract
+      - name: Build job and dbt images
+        run: docker compose --profile jobs build extract dbt
