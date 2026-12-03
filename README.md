@@ -299,7 +299,7 @@ higher than the FanGraphs number for the same pitcher; rankings are unaffected.
 |---|---|---|
 | Usage% | pitches of this type / all pitches thrown | Pitch mix. |
 | Velocity, spin, movement | averages; movement = pfx × 12 (inches) | Induced vertical break: how much a pitch "rises" (fastballs) or drops (curveballs) vs. a spinless pitch. Horizontal break: arm-side run vs. glove-side sweep. |
-| Whiff% | whiffs / swings | How often batters miss when they swing. A swing is a swinging strike, foul, foul tip, ball in play or bunt attempt; a whiff is a swinging strike, missed bunt or swinging pitchout. |
+| Whiff% | whiffs / swings | How often batters miss when they swing. A swing is a swinging strike, foul, foul tip, ball in play or bunt attempt; a whiff is a swinging strike, **foul tip**, missed bunt or bunt foul tip. Chosen by validation (below). |
 | CSW% | (called strikes + whiffs) / pitches | How often a pitch wins outright. About .28–.30 is average. |
 | xwOBA on contact | mean xwOBA on balls in play | How hard it gets hit when it's hit. |
 
@@ -355,13 +355,49 @@ Gaps worth explaining:
   leaderboards and FanGraphs score those plays as outs. The marts follow the leaderboards; that one rule took the
   mean gap from +.0067 to −.0004.
 - **xwOBA > .005 for three hitters** (Spencer Steer −.008, Sal Stewart −.006, Richie Palacios −.005). They have
-  the most PAs whose estimate is missing from the CSV export (15, 12 and 6). The marts fall back to the actual result
+  the most PAs whose estimate is missing from the CSV export (16, 12 and 6). The marts fall back to the actual result
   for those PAs; Savant has its own internal estimates. Sal Frelick's +.007 wOBA has no such cause in the data.
 - **Shane Baz, 180.0 vs 179.2 IP (one out).** An out was made between his last pitch and a reliever's first pitch.
   Pitch-level data can't tell whether it was a runner thrown out on the play (Baz's out) or a pickoff by the
   reliever, so the pitcher of the previous pitch gets it.
 - **Savant's xwOBA** additionally adjusts some weakly hit balls for the batter's sprint speed. The CSV's
   `estimated_woba_using_speedangle` doesn't, which allows small (< .005) differences for very fast or slow runners.
+
+#### Whiff%: definition chosen by validation
+
+Two questions decide whiff%: do bunt attempts count as swings, and is a foul tip (a ball barely tipped straight into
+the catcher's mitt, which is a strike) a whiff? Instead of picking by reading,
+[validation/compare_whiff_definitions.py](validation/compare_whiff_definitions.py) computes whiff% four ways for
+every pitcher + pitch type with 300+ thrown pitches and compares each to the `whiff_percent` column of Savant's 2026
+pitch-arsenal leaderboard (published to one decimal place). Pitch counts match Savant for 791 of the 795.
+
+| Definition | Exact match | Mean diff | Mean \|diff\| | Max \|diff\| |
+|---|---:|---:|---:|---:|
+| **Bunts are swings, foul tips are whiffs (chosen)** | **790 / 795** | **−0.00 pp** | **0.00 pp** | 1.6 pp |
+| Bunts excluded, foul tips are whiffs | 307 / 795 | +0.05 pp | 0.13 pp | 1.3 pp |
+| Bunts are swings, foul tips are not whiffs (first build) | 19 / 795 | −2.30 pp | 2.30 pp | 6.7 pp |
+| Bunts excluded, foul tips are not whiffs | 9 / 795 | −2.25 pp | 2.26 pp | 6.5 pp |
+
+The ten pitches with the most bunt attempts against them, where the bunt rule matters most (both columns count
+foul tips as whiffs):
+
+| Pitcher | Pitch | Pitches | Bunt attempts | Whiff% with bunts | Whiff% without bunts | Savant |
+|---|---|---:|---:|---:|---:|---:|
+| Cristopher Sánchez | SI | 1402 | 12 | **11.9** | 11.1 | 11.9 |
+| Tim Hill | SI | 677 | 10 | **10.0** | 9.7 | 10.0 |
+| Erik Miller | SI | 479 | 8 | **18.9** | 18.7 | 18.9 |
+| Jacob Misiorowski | FF | 1677 | 7 | **40.2** | 40.5 | 40.2 |
+| Trevor Rogers | FF | 1262 | 7 | **24.7** | 25.0 | 24.7 |
+| Sandy Alcantara | SI | 865 | 7 | **12.0** | 12.2 | 12.0 |
+| Aaron Ashby | SI | 826 | 7 | **16.7** | 16.7 | 16.7 |
+| José A. Ferrer | SI | 751 | 7 | **13.3** | 13.0 | 13.3 |
+| Jack Dreyer | FF | 494 | 7 | **25.3** | 26.0 | 25.3 |
+| Eduardo Rodriguez | FF | 1225 | 6 | **21.6** | 21.8 | 21.6 |
+
+The bunt question was the one asked, but the data showed the bigger error was elsewhere. Keeping bunt attempts was
+already right (10 of 10 above). Leaving out foul tips made the first build about 2.3 points low on almost every
+pitch. With both rules applied, the remaining 5 mismatches are the pitches whose pitch counts differ from Savant's.
+CSW% (called strikes + whiffs) uses the same whiff flag.
 
 ### Leaderboards and findings
 
@@ -379,8 +415,8 @@ Run [sql/analysis/sabermetrics_leaderboards.sql](sql/analysis/sabermetrics_leade
    (wOBA .348 vs xwOBA .300, **+.048**), followed by Ceddanne Rafaela (+.045) and Chandler Simpson (+.043), a
    speedster whose infield hits xwOBA undervalues. At the other end, JJ Wetherholt (−.034), Salvador Perez (−.033) and
    **Bobby Witt Jr. (−.031)** hit the ball better than their results show: candidates to improve next year.
-2. **The nastiest pitches.** By whiff% (min 300 thrown): Adrian Morejon's changeup (**55.5%**), Mason Miller's
-   slider (55.1%, with a 48.3% CSW, the best of the group) and Erik Miller's slider (52.2%). Six of the top 10 are
+2. **The nastiest pitches.** By whiff% (min 300 thrown): Mason Miller's slider (**56.3%**, with a 48.9% CSW, the
+   best of the group), Adrian Morejon's changeup (56.0%) and Erik Miller's slider (53.4%). Six of the top 10 are
    sliders.
 3. **Misiorowski was the most dominant starter.** Best qualified FIP (2.54), a 37.9% strikeout rate, a .225 xwOBA
    allowed, and a 100.6 mph average four-seamer, the fastest of any starter on Phase 1's velocity leaderboard.
@@ -509,6 +545,28 @@ localhost defaults. CI runs ruff, applies every migration to an empty PostgreSQL
 prove the rerun is a no-op), runs the unit tests and the upsert/migration integration tests against it, then
 validates the Compose file and builds the image.
 
+## Known limitations
+
+These are documented gaps, measured against Savant and FanGraphs where possible, and left in place on purpose:
+
+- **FIP is RA9-scaled, so it reads about 0.3–0.4 higher than FanGraphs.** Statcast has no earned-run flag, so the
+  FIP constant uses league runs per 9 innings (4.548) instead of league ERA. Rankings and gaps between pitchers are
+  unaffected; only the level shifts. An earned-run source (e.g. MLB Stats API box scores) would fix it.
+- **Some xwOBA estimates are missing from the export.** A few batted balls have no
+  `estimated_woba_using_speedangle` in the CSV; the marts fall back to the actual wOBA value for those, while
+  Savant uses its own internal estimate. This explains the three hitters off by more than .005 in xwOBA
+  (Spencer Steer −.008 with 16 such PAs, Sal Stewart −.006 with 12, Richie Palacios −.005 with 6). Savant's
+  sprint-speed adjustment for weakly hit balls isn't in the export either.
+- **One out is attributed to the wrong pitcher (Shane Baz, 180.0 IP vs Savant's 179.2).** On 2026-09-15 an out was
+  made between Baz's last pitch and the reliever's first. Pitch-level data can't tell a runner thrown out on Baz's
+  final play from a pickoff by the reliever, so the rule gives it to the pitcher of the previous pitch. Total outs
+  are correct; only the split between the two pitchers is off by one.
+- **Sal Frelick's wOBA is .007 above Savant's, unexplained.** It is the largest wOBA gap among the 246 hitters
+  (the mean absolute gap is .0010). His PA count matches exactly and the error/fielder's-choice rule is applied
+  (4 such PAs). Only 2 of his PAs had no `woba_value` in the export and were filled from the season weights, which
+  is too few to account for the whole gap. His xwOBA (8 PAs without an estimate) is not the outlier. No cause has
+  been found in the pitch-level data.
+
 ## Project structure
 
 ```text
@@ -522,6 +580,7 @@ sql/analysis/           sanity_checks.sql, explain_pitcher_date_range.sql, saber
 dbt/                    Phase 2 dbt project: models/{staging,intermediate,marts}, macros (stat formulas, tests),
                         tests (singular data tests), ci/ (one-day Gold fixture + loader for CI)
 validation/             compare_savant.py: side-by-side check against Baseball Savant's leaderboards
+                        compare_whiff_definitions.py: picks the whiff% definition by matching Savant's arsenal stats
 tests/                  pytest: every quality rule and description value, watermark logic, extraction with fakes,
                         upserts and qc_flags against PostgreSQL
 .github/workflows/      CI: ruff + pytest (with a PostgreSQL service), dbt build on a fixture, Compose validation, image build
