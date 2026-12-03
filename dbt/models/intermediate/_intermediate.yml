@@ -1,0 +1,121 @@
+version: 2
+
+models:
+  - name: int_pitches
+    description: >
+      One row per pitch record with batting/fielding team, swing flags, and the outs and runs produced on the
+      pitch. The building block for innings pitched, runs, and pitch-arsenal stats.
+    columns:
+      - name: pitch_id
+        data_tests: [unique, not_null]
+      - name: batting_team
+        description: "Away team in the top of an inning, home team in the bottom."
+        data_tests: [not_null]
+      - name: fielding_team
+        description: "The team pitching: home team in the top of an inning, away team in the bottom."
+        data_tests: [not_null]
+      - name: pitch_type
+        description: "Statcast pitch type (FF four-seam, SI sinker, SL slider, ST sweeper, CH changeup, CU curveball, ...). Untagged pitches are folded into UN (unknown)."
+        data_tests: [not_null]
+      - name: horizontal_break_in
+        description: "pfx_x x 12: horizontal movement in inches compared with a spinless pitch, catcher's view."
+      - name: induced_vertical_break_in
+        description: "pfx_z x 12: vertical movement in inches compared with a spinless pitch (\"induced vertical break\"). High values = a 'rising' fastball."
+      - name: is_thrown_pitch
+        description: "False for automatic balls/strikes (automatic intentional walks, pitch-clock violations), which are records, not pitches."
+      - name: is_swing
+        description: "The batter offered at the pitch: swinging strikes, fouls, foul tips, balls in play and bunt attempts."
+      - name: is_whiff
+        description: "A swing that missed: swinging_strike, swinging_strike_blocked, missed_bunt, swinging_pitchout."
+      - name: outs_recorded
+        description: >
+          Outs made between this pitch and the next pitch of the same half-inning (next outs_when_up - this
+          outs_when_up). Because outs_when_up is recorded before every pitch, this catches every kind of out:
+          strikeouts, double and triple plays, and baserunning outs such as caught stealing and pickoffs.
+          The last pitch of a half-inning completes it (3 - outs_when_up), except in the game's final
+          half-inning (walk-offs, rain-shortened games), where the outs come from the play's event.
+        data_tests:
+          - not_null
+          - between: {arguments: {min_value: 0, max_value: 3}}
+      - name: runs_scored
+        description: >
+          Runs scored on this pitch or before the next one (next bat_score - this bat_score; post_bat_score on
+          the last pitch of a half-inning). Summed over a half-inning it equals the inning's runs.
+        data_tests:
+          - not_null
+          - between: {arguments: {min_value: 0, max_value: 4}}
+
+  - name: int_woba_weights
+    description: >
+      The season's wOBA weight for each event, read from the data: the most common woba_value Savant assigns to
+      that event (2026: walk/HBP 0.7, single 0.9, double 1.25, triple 1.6, home run 2.0). Linear weights are
+      re-estimated every season from run-expectancy changes; reading them from the data means nothing is hardcoded.
+    columns:
+      - name: event
+        data_tests: [unique, not_null]
+
+  - name: int_plate_appearances
+    description: >
+      One row per completed plate appearance: the pitch that carries a non-null event. truncated_pa is
+      excluded (the inning ended on the bases before the batter finished). All hitter, pitcher and team rate
+      stats are computed from these rows.
+    columns:
+      - name: pa_id
+        data_tests: [unique, not_null]
+      - name: batter_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: pitcher_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: game_pk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_game')"
+                field: game_pk
+      - name: woba_denom
+        description: "1 if the PA counts toward wOBA (everything except intentional walks and sacrifice bunts), else 0."
+        data_tests:
+          - accepted_values: {arguments: {values: [0, 1]}}
+      - name: is_woba_imputed
+        description: "The export had no woba_value/woba_denom for this PA (0.3% of PAs); the event's season weight from int_woba_weights is used."
+      - name: woba_numerator
+        description: >
+          This PA's contribution to wOBA: its season weight (e.g. 0.9 for a single) when woba_denom = 1, else 0.
+          Reaching on an error or fielder's choice counts 0 (an out), as on FanGraphs and Savant's leaderboards,
+          although Savant's per-pitch woba_value credits it 0.9.
+      - name: xwoba_numerator
+        description: >
+          This PA's expected-wOBA value: estimated_woba_using_speedangle (what a ball with this exit velocity and
+          launch angle is usually worth) on batted balls; the actual value on walks, HBP and strikeouts, which
+          don't depend on contact quality. Untracked batted balls fall back to the actual value.
+      - name: is_at_bat
+        description: "At bat = PA minus walks (incl. intentional), HBP, sacrifice flies, sacrifice bunts and catcher's interference."
+      - name: total_bases
+        description: "Single 1, double 2, triple 3, home run 4."
+
+  - name: int_batted_balls
+    description: >
+      One row per ball put in play (type X). Barrel uses Savant's launch_speed_angle code 6 directly
+      (present on every tracked batted ball), so MLB's barrel formula isn't re-implemented: a barrel is
+      contact with the exit velocity and launch angle that historically produce at least a .500 batting
+      average and 1.500 slugging (starting at 98 mph and 26-30 degrees, the angle window widening as speed rises).
+    columns:
+      - name: bbe_id
+        data_tests: [unique, not_null]
+      - name: is_tracked
+        description: "Statcast measured the exit velocity. Rates use tracked batted-ball events (BBE) as the denominator."
+      - name: is_hard_hit
+        description: "Exit velocity >= 95 mph (var hard_hit_mph)."
+      - name: is_barrel
+        description: "launch_speed_angle = 6, Savant's barrel classification."
