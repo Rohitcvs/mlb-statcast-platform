@@ -3,12 +3,17 @@
 A batch data warehouse that loads every pitch of the 2026 MLB regular season (over 700,000 pitches, each with
 velocity, spin, movement, location and batted-ball data) from Baseball Savant into a PostgreSQL star schema,
 through Bronze, Silver and Gold layers, then computes sabermetrics (wOBA, xwOBA, FIP, whiff%, barrels...)
-with dbt and validates them against Baseball Savant's published leaderboards.
+with dbt and validates them against Baseball Savant's published leaderboards. Data contracts, schema-drift
+detection and completeness, volume and freshness monitoring guard every layer, with a queryable history of results.
 
 - **Phase 1, batch warehouse:** idempotent Bronze → Silver → Gold loads; late Statcast corrections are picked up
   automatically; impossible rows are quarantined and unusual ones flagged.
 - **Phase 2, [sabermetrics with dbt](#sabermetrics-phase-2-dbt):** staging → intermediate → marts with 73 data
   tests. Player plate appearances match Savant exactly, and pitcher K%, BB%, HR and batters faced match exactly.
+- **Phase 3, [data quality hardening](#data-quality-phase-3):** a versioned data contract for the Savant CSV,
+  schema-drift detection that stops a broken day before Silver, completeness against the MLB schedule (every game
+  and its final score), volume thresholds measured on 2026, season-aware freshness, dbt model contracts, and
+  every check result stored in `dq.check_results`.
 
 **Stack:** Python 3.12 · pandas / PyArrow · PostgreSQL 17 · dbt Core · RustFS (S3-compatible object storage) ·
 Docker Compose · pytest · GitHub Actions
@@ -21,6 +26,7 @@ Docker Compose · pytest · GitHub Actions
 | **Silver** | `s3://silver/statcast/game_date=YYYY-MM-DD/statcast.parquet` | 54 curated, typed, deduplicated columns as Parquet, plus `qc_flags` for data-quality warnings; impossible rows go to `s3://silver/_quarantine/` with a `reason` |
 | **Gold** | PostgreSQL schema `gold` | Star schema: `fact_pitch` (one row per pitch, with `qc_flags`) plus `dim_player` and `dim_game` |
 | **dbt** | PostgreSQL schemas `staging`, `intermediate`, `marts` | Season stats per hitter, pitcher, pitch type, team and league |
+| **Data quality** | PostgreSQL schema `dq` | `check_results` (every check, every run), `latest` (current state), `schema_snapshots` (Bronze schema per day) |
 
 ## Architecture
 
@@ -47,7 +53,7 @@ flowchart LR
     SCHED -->|game dates| EX[extract_statcast.py]
     SAV -->|one request per day| EX
     EX --> BRONZE
-    BRONZE --> TR[build_silver.py<br/>types · dedupe · validate]
+    BRONZE --> TR[build_silver.py<br/>contract + drift · types · dedupe · row rules]
     TR --> SILVER
     TR --> QUAR
     SILVER --> LD[load_postgres.py<br/>migrations · upserts]
@@ -67,6 +73,16 @@ flowchart LR
     DP --> STG
     DG --> STG
     STG --> INT --> MART
+
+    subgraph dqs[PostgreSQL · schema dq · Phase 3]
+        DQ[(check_results · latest<br/>schema_snapshots)]
+    end
+    CONTRACT[contracts/statcast_csv.yml] -.-> TR
+    TR -->|contract, drift, row rules| DQ
+    FACT --> CHK[run_checks.py<br/>completeness · volume · freshness]
+    SCHED -.->|source of truth| CHK
+    CHK --> DQ
+    MART -->|dbt tests, model contracts| DQ
 ```
 
 ## Quick start
@@ -103,6 +119,11 @@ docker compose run --rm dbt build
 docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sabermetrics_leaderboards.sql
 docker compose run --rm dbt docs generate
 docker compose run --rm --service-ports dbt docs serve --host 0.0.0.0 --port 8080   # http://localhost:8080
+
+# Phase 3: data-quality checks (transform already ran the contract), then what is failing right now
+docker compose run --rm dq all
+docker compose run --rm dq dbt-results
+docker compose exec -T postgres psql -U statcast -d statcast -c "SELECT * FROM dq.latest WHERE status <> 'pass'"
 ```
 
 Services: RustFS API `localhost:9000`, RustFS console `http://localhost:9001` (rustfsadmin / rustfsadmin),
@@ -421,6 +442,329 @@ Run [sql/analysis/sabermetrics_leaderboards.sql](sql/analysis/sabermetrics_leade
 3. **Misiorowski was the most dominant starter.** Best qualified FIP (2.54), a 37.9% strikeout rate, a .225 xwOBA
    allowed, and a 100.6 mph average four-seamer, the fastest of any starter on Phase 1's velocity leaderboard.
 
+## Data quality (Phase 3)
+
+Phases 1 and 2 judge single rows (quarantine, `qc_flags`) and test the marts. Phase 3 checks the data **as a
+whole**: is each file shaped the way the pipeline expects, is every game there, is the amount plausible, is it
+recent enough? It also keeps a **history** of every check result in PostgreSQL. Every threshold was measured on
+the real 2026 season, not guessed.
+
+### Layers of protection
+
+Each layer catches what the others can't see. A contract can't know that a game is missing, and a completeness
+check can't know that a pitch speed is impossible.
+
+| # | Layer | Runs in | Catches | On failure |
+|---|---|---|---|---|
+| 1 | **Data contract** ([contracts/statcast_csv.yml](contracts/statcast_csv.yml)) | transform, before Silver | The file's shape: columns, types, nullability, allowed values | ERROR stops that day |
+| 2 | **Schema drift** ([quality/contract.py](quality/contract.py)) | transform, before Silver | Columns missing, renamed, retyped or new compared with the contract | ERROR stops the day, WARN keeps loading |
+| 3 | **Row rules with severity** (Phase 1, [transform/quality_rules.py](transform/quality_rules.py)) | transform | An impossible or unusual value in one row | Quarantine the row, or flag it |
+| 4 | **Completeness, volume, freshness** ([quality/gold_checks.py](quality/gold_checks.py), [quality/freshness.py](quality/freshness.py)) | `dq` job after load | Missing or extra games, partial days, stale data | ERROR / WARN |
+| 5 | **dbt tests and model contracts** | `dbt build` | Wrong stats; a mart whose columns or types changed | The build fails (or warns) |
+| 6 | **Validation against Savant** ([validation/](validation/)) | on demand | Wrong definitions (wOBA convention, whiff%) | Investigate and fix |
+
+All results from layers 1–5 land in `dq.check_results`.
+
+### 1. The data contract: the shape of the Savant CSV
+
+A **data contract** is a written, versioned promise about the shape of data passed from a producer (Savant) to a
+consumer (this pipeline). The pipeline checks every Bronze file against it **before** Silver is built, so a
+broken export is stopped at the door instead of half-loading.
+
+| | Data contract | Row-level quality rules |
+|---|---|---|
+| Judges | The **file**: which columns exist, their types, which values a column can hold by definition | Each **row**: is this value plausible? |
+| Example | `balls` exists, is an integer, never empty, always 0–3 | This pitch's 140 mph is impossible |
+| Action | Stop the whole day (ERROR), or warn | Quarantine or flag that one row |
+
+The contract lists the 54 columns the pipeline reads, each with a type (`int`, `float`, `str`, `date`), whether it
+may be empty, and where relevant `allowed` values or a `min`/`max` (`type` ∈ {B, S, X}, `balls` 0–3, `strikes` 0–2,
+`p_throws`/`stand` ∈ {L, R}, `zone` 1–9 or 11–14, `woba_denom` ∈ {0, 1}, ...). Columns have three classes:
+
+- **Required (32):** without these the pipeline can't produce correct Gold or marts: keys, game state, outcomes,
+  wOBA inputs, and the scores used by the completeness check.
+- **Optional (22):** enrichment such as spin axis, extension and release point. If one goes missing or changes
+  type, the day still loads with that column as NULL and a WARN. Counts and rate stats stay right; only averages
+  like velocity become NULL.
+- **Unused (65):** in the export but not read by the pipeline. They are listed so a genuinely **new** column can
+  be told apart from a known one.
+
+Silver's column list and types are read from the same file, so the check and the typing can never disagree. Two
+policy values were set from the 2026 data, where every file conformed 100%:
+- A column's type is what **99%** of its values parse as. One stray value is a row problem that the row rules
+  quarantine; a column that stops being numeric is drift.
+- Value promises may be broken by up to **1%** of a file's rows (warn) before a required column fails the file.
+  For comparison, if `balls` started being reported after the pitch instead of before, about 3% of rows would show
+  a 4.
+
+**Versioning.** The contract has a `version` (1.0.0) and a changelog in its header. A real team changes it like
+an API, using semantic versioning:
+- **PATCH:** documentation only.
+- **MINOR:** backwards compatible, such as a new optional column or a wider domain.
+- **MAJOR:** breaking, such as removing or renaming a required column, or narrowing a type.
+
+The change goes in a pull request together with the code that needs it, and CI runs the contract tests. For a
+major change, the consumers are updated first (Silver typing, a Gold migration, dbt models), then the contract,
+then the affected dates are reprocessed. Here the producer can't be consulted, so changes follow drift reports
+in `dq.check_results`, not guesses.
+
+### 2. Schema drift
+
+**Schema drift** means the export's columns or types change over time without notice. Each file's header and
+inferred types are compared with the contract and classified:
+
+| Drift class | Severity | What happens |
+|---|---|---|
+| `missing_required`: a required column missing (or renamed: a close new name is suggested) | **ERROR** | The day **stops**: no Silver, nothing loaded |
+| `type_change` on a required column | **ERROR** | The day stops |
+| `type_change` on an optional column | WARN | Loads with that column as NULL |
+| `new_column`: a column the contract doesn't know | WARN | Logged, keeps loading |
+| `missing_optional` | WARN | Loads with that column as NULL |
+| `missing_unused`: a known but unused column disappeared | WARN | Harmless to us, but the export changed |
+| `contract.nullability` / `contract.domains` | ERROR above 1% of rows, else WARN | Above 1% the column's meaning changed; below it the row rules handle the bad rows |
+
+When a day **stops**:
+- transform writes no Silver for it and leaves it out of the run manifest, so `load` never sees it.
+- Gold keeps the last good version of that day.
+- transform finishes the other days, then exits with code 1 so a scheduler notices.
+
+**Schema history.** The detected schema (names plus inferred types, hashed) is recorded per day in
+`dq.schema_snapshots`, so drift over time is one query:
+
+```sql
+SELECT schema_hash, count(*) AS days, min(game_date), max(game_date)
+FROM dq.schema_snapshots GROUP BY 1 ORDER BY 3;
+```
+
+On 2026 this shows **two** schemas: 182 days alike, and 2026-03-25/26 different. That is real baseball, not a data
+problem. On opening days nobody had a previous game, so `pitcher/batter_days_since_prev_game` are empty for the
+whole file. These are unused columns, so the contract correctly ignores them; the snapshot still makes it
+visible.
+
+Cost: inferring types on all 119 columns adds about 0.7 s per game date. That's about 2 minutes on a full-season
+reprocess and about 2 s on a daily run.
+
+### 3. Completeness and volume
+
+The **MLB Stats API schedule** is the source of truth for which games should exist. Statcast can't tell you
+about a game it doesn't have.
+
+| Check | Severity | Question |
+|---|---|---|
+| `completeness.missing_games` | ERROR | Does every played regular-season game (Final or Completed Early) have pitches in Gold? |
+| `completeness.unscheduled_games` | ERROR | Does Gold have pitches for a game the schedule doesn't list as played? |
+| `completeness.final_score` | ERROR | Does the final score rebuilt from Gold's pitches match the official final score? |
+| `volume.game_pitches` | WARN | Are pitches **per inning played** within the measured range? |
+| `volume.day_pitches` | WARN | Is the day's total close to (games that day × typical pitches per game)? |
+
+Results are one row per check per game date, with the game ids behind a warning or failure in `details`.
+
+**A real bug found while measuring.** The schedule API reports `abstractGameState = "Final"` for postponed and
+*cancelled* games too, so game 823490 (2026-09-27, cancelled for rain) counted as played and would have been a
+false "missing game" every day. `played_games()` now also excludes `Postponed` and `Cancelled` detailed states,
+with a test.
+
+**Final-score reconciliation.** `post_bat_score` is the batting team's score after each play, so the highest
+score each team reaches in Gold is its final score. It matched the official score for **2,429 of 2,429** games.
+A game missing its last innings ends with the wrong score, which pitch counts alone might miss. The failure demo
+shows the limit: randomly removed pitches don't change the final score (the scoring pitches usually survive), so
+holes *inside* a game are caught by volume, not by this check.
+
+**Rain-shortened and extra-inning games are real.** A 6-inning rain game (208 pitches) and a 13-inning game
+(456) look like outliers by raw count. Dividing by **innings played** (half-innings / 2; a home team that doesn't
+bat in the 9th has 17 half-innings) puts every game on one scale: 2026 ranges from 23.6 to 47.8 pitches per
+inning, including the rain-shortened 6-inning game (37.8). The day check divides by √games, because the spread of a
+sum of *n* games grows with √n. That makes a 1-game day and a 16-game day comparable.
+
+Both ranges use **Tukey's outer fences** (Q1 − 3·IQR, Q3 + 3·IQR). They mark "far out" values without assuming a
+bell curve.
+
+### 4. Freshness, season-aware
+
+Freshness asks whether the newest data is as new as it should be. There are two signals:
+- **`freshness.watermark`:** Bronze's extract watermark against the game dates on the schedule before today. It
+  is counted in **game dates**, not calendar days, so off days and the All-Star break never look stale.
+- **`freshness.gold_load`:** `dbt source freshness` on `gold.fact_pitch` (`loaded_at`, set on insert and on every
+  upsert that changes a row) and `gold.dim_game` (`updated_at`), compared with the database clock. `dim_player`
+  has no freshness check, because a player is fetched once. No migration was needed: both timestamps already
+  existed.
+
+**Why season-aware.** Stale data is only a problem when new data should exist. From October to March a week-old
+`max(loaded_at)` is correct. A check that fails all winter teaches people to ignore it.
+[quality/freshness.py](quality/freshness.py) decides first, then runs dbt only when it makes sense:
+
+| As of | State | Result |
+|---|---|---|
+| On or before the first scheduled game date | preseason | `skip`: "preseason, not checked" |
+| After the first game date, up to 3 days after the last | in season | checked. The 3 grace days catch a missed final run |
+| Later | offseason | `skip`: **"offseason, not checked"** (today's result) |
+
+In season, the clock-based dbt check also needs games in the last 2 days; during the All-Star break nothing new
+can be loaded, and the game-date watermark covers that period correctly.
+
+Thresholds here are service levels, not measurements, because the pipeline runs once a day for yesterday's games:
+
+| Signal | Pass | Warn | Error |
+|---|---|---|---|
+| Game dates behind the watermark | ≤ 1 (yesterday, before the morning run, is normal) | 2 (one missed run) | ≥ 3 |
+| dbt `max(loaded_at)` age ([_sources.yml](dbt/models/staging/_sources.yml)) | < 36 h | ≥ 36 h | ≥ 60 h |
+
+`dq.check_results.status` has a fourth value, `skip`, for "not applicable right now". Recording a pass for a check
+that didn't run would be misleading.
+
+### 5. dbt model contracts
+
+The data contract (layer 1) protects the pipeline from the **producer**: its input. **dbt model contracts**
+protect the **consumers** of the marts (dashboards, notebooks) from the pipeline itself: its output. With
+`contract: {enforced: true}`, every mart's YAML lists each column with a `data_type`. Before building, dbt checks
+that the SQL returns exactly those columns with exactly those types, and refuses to build otherwise.
+- **Scope:** all five marts are enforced, 170 columns. You asked for four; `mart_league_season` is the fifth, and
+  the warn tests read it, so it's included.
+- **Constraints:** the key columns also get `not_null` and `primary_key` constraints, created in PostgreSQL.
+
+What a violation looks like (`games` declared `integer`, while `count(*)` returns `bigint`):
+
+```text
+Compilation Error in model mart_hitter_season
+  This model has an enforced contract that failed.
+  | column_name | definition_type | contract_type | mismatch_reason    |
+  | games       | LONGINTEGER     | INTEGER       | data type mismatch |
+```
+
+dbt's default contract check also warns about every plain `numeric` column, because on some warehouses that type
+means "round to an integer". PostgreSQL's unconstrained `numeric` keeps every digit, so a PostgreSQL-only override
+([dbt/macros/get_empty_schema_sql.sql](dbt/macros/get_empty_schema_sql.sql)) drops that one warning.
+
+### 6. Check results history
+
+Every check writes one row per subject per run to **`dq.check_results`** (migration
+[005](sql/005_create_dq.sql)):
+
+| Column | Meaning |
+|---|---|
+| `run_id`, `run_at` | One id per job run |
+| `check_name`, `layer`, `subject` | e.g. `completeness.missing_games`, `gold`, `2026-06-12` |
+| `severity` | What a failure *means*: `error` or `warn` (fixed per check) |
+| `status` | What *happened*: `pass`, `warn`, `fail`, `skip` |
+| `observed`, `expected`, `details` | The measured value, the threshold, and machine-readable specifics (jsonb) |
+
+**`dq.latest`** is the newest result per (check, subject): what is wrong *right now*. `check_results` keeps the
+history: since when has it been wrong?
+
+```sql
+-- Everything currently not passing
+SELECT check_name, subject, status, observed FROM dq.latest WHERE status IN ('warn', 'fail') ORDER BY check_name, subject;
+-- The history of one day's completeness
+SELECT run_at, status, observed FROM dq.check_results
+WHERE check_name = 'completeness.missing_games' AND subject = '2026-06-12' ORDER BY run_at;
+```
+
+**Alerting (optional).** If `SLACK_WEBHOOK_URL` is set, a short summary is posted when any check fails or a
+warning is **new**: the same check and subject weren't already warning last run, so a known warning isn't
+repeated every day. Without the variable the summary is only logged. A failing webhook is logged, never raised.
+
+### Thresholds and how they were measured
+
+From the full 2026 regular season (2,429 played games, 184 game dates). Reproduce with
+[validation/measure_dq_thresholds.py](validation/measure_dq_thresholds.py):
+
+| Measure | 2026 distribution | Threshold | Real 2026 values outside |
+|---|---|---|---:|
+| Bronze headers | 1 header (119 columns) on all 184 files | contract v1.0.0 | 0 |
+| Type conformity / domain violations | 100% / 0 rows on every file | type = 99% of values; ERROR above 1% of rows | 0 |
+| Pitches per game | 201–456, median 292, sd 34.33 | (scaled, below) | – |
+| Pitches per inning played | min 23.6, Q1 30.89, Q3 35.33, max 47.8 | WARN outside **17.56–48.67** | 0 |
+| Day z = (pitches − games × 292) / (34.33 × √games) | min −2.03, Q1 −0.33, Q3 0.92, max +2.97 | WARN outside **−4.06 to +4.65** | 0 |
+| Final score from Gold vs official | 2,429 / 2,429 equal | ERROR on any difference | 0 |
+
+How sensitive is the day check? Losing 70% of a 15-game day gives z ≈ −23. Losing one whole game gives only
+−2.2, inside the range, but that is exactly what `completeness.missing_games` catches. That's why the layers are
+combined.
+
+### Failure demos
+
+Run for real with [demos/dq_failure_demos.sh](demos/dq_failure_demos.sh) on **copies**: the
+`demo-bronze`/`demo-silver` buckets and a `statcast_demo` database. Real Bronze, Silver and Gold are never
+written. The copies come from three real days.
+
+| Demo | Copy | Result |
+|---|---|---|
+| **Drift** | 2026-06-10 (4,573 rows), `at_bat_number` renamed to `at_bat_num` | `FAIL schema_drift.missing_required: at_bat_number (renamed to at_bat_num?)`; log: *"Silver 2026-06-10: STOPPED by the data contract (v1.0.0); nothing written, Gold keeps its last good version"*. Manifest `blocked: ['2026-06-10']`, transform exit 1, **0 rows** for that day in Gold |
+| **New column** | 2026-06-11 (1,968 rows) plus `pitch_clock_seconds` | `WARN schema_drift.new_column: pitch_clock_seconds`; the day loaded: **1,968 rows** |
+| **Volume** | 2026-06-12: 70% of rows removed (2 games entirely, the rest at random), 1,341 of 4,469 left | `FAIL completeness.missing_games: 2 of 15 played games have no pitches`; `WARN volume.day_pitches: z = −22.86, 31% of typical`; `WARN volume.game_pitches: 13 game(s) outside the range` (9.6–15.6 per inning). The stopped drift day also shows up as `FAIL missing_games: 15 of 15` |
+| **Freshness, today** | 2026-12-02 | `skip` × 3: "offseason, not checked" |
+| **Freshness, All-Star break** | as of 2026-07-15, watermark 2026-07-01 | `FAIL freshness.watermark: 11 game date(s) behind`; dbt check `skip`: "no games since 2026-07-12" |
+| **Freshness, in season** | as of 2026-07-25, watermark 2026-07-01, load timestamps rewound in the copy | `FAIL freshness.watermark: 20 game date(s) behind`; `FAIL freshness.gold_load` on `fact_pitch` and `dim_game` (dbt: ERROR STALE) |
+
+Each demo's rows in `dq.check_results` (the demo database ends with 30 pass, 5 warn, 7 fail, 5 skip):
+
+```text
+layer  | check_name                    | subject         | status | observed
+bronze | schema_drift.missing_required | 2026-06-10      | fail   | at_bat_number (renamed to at_bat_num?)
+bronze | schema_drift.new_column       | 2026-06-10      | warn   | at_bat_num
+bronze | schema_drift.new_column       | 2026-06-11      | warn   | pitch_clock_seconds
+gold   | completeness.missing_games    | 2026-06-10      | fail   | 15 of 15 played games have no pitches
+gold   | completeness.missing_games    | 2026-06-12      | fail   | 2 of 15 played games have no pitches
+gold   | volume.day_pitches            | 2026-06-10      | warn   | 0 pitches in 15 games (z = -32.94, 0% of typical)
+gold   | volume.day_pitches            | 2026-06-12      | warn   | 1341 pitches in 15 games (z = -22.86, 31% of typical)
+gold   | volume.game_pitches           | 2026-06-12      | warn   | 13 game(s) outside the range: 823211 (10.4/inning), ...
+gold   | freshness.gold_load           | gold.fact_pitch | skip   | offseason, not checked
+bronze | freshness.watermark           | statcast        | skip   | offseason, not checked
+bronze | freshness.watermark           | statcast        | fail   | watermark 2026-07-01, 11 game date(s) behind (oldest 2026-07-02)
+gold   | freshness.gold_load           | gold.fact_pitch | skip   | no games since 2026-07-12, so no new loads expected; not checked
+bronze | freshness.watermark           | statcast        | fail   | watermark 2026-07-01, 20 game date(s) behind (oldest 2026-07-02)
+gold   | freshness.gold_load           | gold.fact_pitch | fail   | newest load 3712.3 h old (max loaded_at = 2026-07-01 12:00:00+00:00)
+gold   | freshness.gold_load           | gold.dim_game   | fail   | newest load 3712.3 h old (max updated_at = 2026-07-01 12:00:00+00:00)
+```
+
+### Full-season run
+
+Every check on the real 2026 season. Transform reprocessed all 184 Bronze files through the contract; load
+changed nothing (0 inserted, 0 updated, 0 deleted); then dbt build, `dq dbt-results` and `dq all`:
+
+| Check | Pass | Warn | Fail | Skip |
+|---|---:|---:|---:|---:|
+| `schema_drift.*` (5 classes) and `contract.nullability` / `contract.domains`, per day | 184 each | 0 | 0 | 0 |
+| `row_rules.quarantine` (per day) | 184 | 0 | 0 | 0 |
+| `completeness.missing_games` / `unscheduled_games` / `final_score` | 184 each | 0 | 0 | 0 |
+| `volume.game_pitches` / `volume.day_pitches` | 184 each | 0 | 0 | 0 |
+| `freshness.watermark`, `freshness.gold_load` × 2 | 0 | 0 | 0 | 3 (offseason) |
+| `dbt.model` (12, five with enforced contracts) / `dbt.test` (73) | 85 | 0 | 0 | 0 |
+
+**No WARN or ERROR on the real season.** That deserves two honest caveats:
+- **The volume ranges were measured on this same season,** so 2026 passing them is true by construction. Their
+  value is for the next season and for failures like the demos.
+- **The independent checks passed on their own merits:** contract, drift, completeness and score reconciliation
+  against the official schedule.
+
+What investigating did find:
+- **The cancelled game counted as played.** A real pipeline bug: game 823490 on 2026-09-27. Fixed before this
+  run (see Completeness).
+- **Two schemas in `dq.schema_snapshots`.** The opening-day empty `days_since_prev_game` columns: real baseball,
+  and unused by the pipeline.
+- **The closest calls are real baseball too:**
+  - Most pitches per inning: PIT 9, HOU 11 on 2026-06-03, with 11 walks and HBPs and 23 strikeouts in 8½ innings
+    (47.8 per inning, fence 48.67).
+  - Fewest: a 2-0 CWS@KC on 2026-04-10, with 14 strikeouts and 2 walks (23.6).
+  - Most extreme days: 2026-03-28 (z = +2.97, 109% of typical) and 2026-05-04 (z = −2.03).
+- **Row rules:** they kept their 957 `slow_pitch` and 581 `unusual_spin` flags on kept rows. No row was
+  quarantined, so `row_rules.quarantine` passed every day.
+
+### Running the checks
+
+```sh
+docker compose run --rm transform ...                  # contract + drift + row rules, recorded automatically
+docker compose run --rm dq all                         # completeness + volume (season so far) + freshness
+docker compose run --rm dq gold --start-date 2026-06-01 --end-date 2026-06-30
+docker compose run --rm dq freshness --as-of 2026-07-25    # simulate a date
+docker compose run --rm dbt build && docker compose run --rm dq dbt-results
+docker compose exec -T postgres psql -U statcast -d statcast \
+  -c "SELECT check_name, subject, status, observed FROM dq.latest WHERE status <> 'pass'"
+bash demos/dq_failure_demos.sh                         # the failure demos, on copies
+```
+
+`dq` exits with code 1 when any check fails, so a scheduler can stop downstream work or page someone.
+
 ## Design decisions
 
 ### One Savant request per game date
@@ -447,9 +791,12 @@ corrected after games (pitch reclassifications, exit-velocity fixes, scoring cha
 - It **never moves backwards**, so backfilling March doesn't make the next incremental run start over from March.
 
 Days without games (the All-Star break, off days, rainout-only days) come from the MLB schedule and are skipped.
-Postponed games appear in the schedule twice, so only games whose state is `Final` count.
+Postponed games appear in the schedule twice, so only finished games count, and postponed or cancelled listings
+are dropped even though the API marks them `Final` too.
 
 ### Silver: typed contract and dedupe
+- **Contract first:** the file must pass the [data contract](#1-the-data-contract-the-shape-of-the-savant-csv)
+  before anything is typed; Silver's columns and types are read from the same YAML file.
 - **Types** are enforced per column (nullable `Int64`, `Float64`, `string`, `date32`). A value that doesn't parse
   (`"fast"` in `release_speed`) is quarantined, not silently turned into NULL.
 - **Dedupe** on the natural key `(game_pk, at_bat_number, pitch_number)`, keeping the last occurrence.
@@ -530,7 +877,7 @@ Every index slows writes slightly and takes disk space, so each one maps to a qu
 ### Versioned migrations
 Schema changes are numbered SQL files ([sql/001_create_gold.sql](sql/001_create_gold.sql),
 [sql/002_index_fact_pitch.sql](sql/002_index_fact_pitch.sql), [sql/003_add_qc_flags.sql](sql/003_add_qc_flags.sql),
-[sql/004_add_run_scoring.sql](sql/004_add_run_scoring.sql)),
+[sql/004_add_run_scoring.sql](sql/004_add_run_scoring.sql), [sql/005_create_dq.sql](sql/005_create_dq.sql)),
 applied in order by [load/migrate.py](load/migrate.py). Migration 003 shows the point: a populated database
 gained `qc_flags` with `ALTER TABLE … ADD COLUMN … DEFAULT '{}'`. That is a metadata-only change, so the 716k
 existing rows weren't rewritten, and the next load filled in the flags.
@@ -542,8 +889,9 @@ two loaders migrating at once.
 ### Reproducibility
 Python packages and Docker images are pinned to exact versions. Config comes from environment variables with
 localhost defaults. CI runs ruff, applies every migration to an empty PostgreSQL service container (twice, to
-prove the rerun is a no-op), runs the unit tests and the upsert/migration integration tests against it, then
-validates the Compose file and builds the image.
+prove the rerun is a no-op), runs the unit tests and the upsert/migration/dq integration tests against it, builds
+and tests the dbt project (enforced model contracts included) on a one-day fixture, records the dbt results in
+`dq.check_results`, runs `dbt source freshness`, then validates the Compose file and builds the images.
 
 ## Known limitations
 
@@ -572,19 +920,25 @@ These are documented gaps, measured against Savant and FanGraphs where possible,
 ```text
 common/                 shared code: env config, S3 helpers, polite HTTP client, watermark date logic, schedule parsing
 extract/                extract_statcast.py: schedule + one Savant CSV per game date -> Bronze
-transform/              build_silver.py: typing, dedupe, quality rules -> Silver Parquet + quarantine
+contracts/              statcast_csv.yml: versioned data contract for the Savant CSV (columns, types, domains)
+quality/                contract.py (contract + schema drift), gold_checks.py (completeness, volume),
+                        freshness.py (season-aware), results.py (dq.check_results, alerts), run_checks.py (CLI)
+transform/              build_silver.py: contract check, typing, dedupe, quality rules -> Silver Parquet + quarantine
                         quality_rules.py: every data-quality rule, threshold and severity in one config
 load/                   migrate.py (versioned SQL migrations), load_postgres.py (players, games, pitch upserts)
-sql/                    001_create_gold.sql ... 004_add_run_scoring.sql: migrations, applied in order
+sql/                    001_create_gold.sql ... 005_create_dq.sql: migrations, applied in order
 sql/analysis/           sanity_checks.sql, explain_pitcher_date_range.sql, sabermetrics_leaderboards.sql
 dbt/                    Phase 2 dbt project: models/{staging,intermediate,marts}, macros (stat formulas, tests),
                         tests (singular data tests), ci/ (one-day Gold fixture + loader for CI)
 validation/             compare_savant.py: side-by-side check against Baseball Savant's leaderboards
                         compare_whiff_definitions.py: picks the whiff% definition by matching Savant's arsenal stats
-tests/                  pytest: every quality rule and description value, watermark logic, extraction with fakes,
-                        upserts and qc_flags against PostgreSQL
+                        measure_dq_thresholds.py: reproduces the volume/completeness thresholds from 2026
+demos/                  dq_failure_demos.sh + prepare_dq_demos.py: the data-quality failure demos, on copies
+tests/                  pytest (174): every quality rule and description value, the contract and each drift class,
+                        completeness/volume/freshness logic, alerts, watermark logic, extraction with fakes,
+                        upserts, qc_flags and the dq tables against PostgreSQL
 .github/workflows/      CI: ruff + pytest (with a PostgreSQL service), dbt build on a fixture, Compose validation, image build
-docker-compose.yml      RustFS, PostgreSQL, bucket setup, and the extract / transform / load jobs
+docker-compose.yml      RustFS, PostgreSQL, bucket setup, the extract / transform / load jobs, dbt and dq
 ```
 
 ## Roadmap
@@ -593,11 +947,11 @@ docker-compose.yml      RustFS, PostgreSQL, bucket setup, and the extract / tran
 |---|---|
 | **1. Batch warehouse** ✅ | Bronze/Silver/Gold, idempotent loads, quarantine, star schema, CI |
 | **2. dbt sabermetrics** ✅ | Staging/intermediate/marts: wOBA, xwOBA, FIP, K−BB%, barrels, whiff%, CSW%, validated against Savant, 73 dbt tests |
-| 3. Streaming | Kafka for live pitch events and Spark Structured Streaming into the lake |
-| 4. Lakehouse | Apache Iceberg tables (schema evolution, time travel) instead of plain Parquet partitions |
-| 5. Cloud | Terraform-managed AWS: S3, RDS / Redshift, scheduled jobs |
-| 6. Monitoring | Freshness and volume alerts, quarantine-rate tracking, data-quality dashboards |
-| 7. Dashboard | Interactive pitcher/hitter analytics app on top of Gold |
+| **3. Data quality** ✅ | Data contract, schema drift, completeness/volume/freshness checks, dbt model contracts, `dq.check_results` history, optional Slack alerts |
+| 4. Streaming | Kafka for live pitch events and Spark Structured Streaming into the lake |
+| 5. Lakehouse | Apache Iceberg tables (schema evolution, time travel) instead of plain Parquet partitions |
+| 6. Cloud | Terraform-managed AWS: S3, RDS / Redshift, scheduled jobs |
+| 7. Dashboard | Interactive pitcher/hitter analytics app on top of Gold, plus a data-quality dashboard on `dq` |
 
 ## Data sources
 
