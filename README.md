@@ -107,10 +107,9 @@ docker compose run --rm extract   --start-date 2026-03-25 --end-date 2026-09-27
 docker compose run --rm transform --start-date 2026-03-25 --end-date 2026-09-27
 docker compose run --rm load      --start-date 2026-03-25 --end-date 2026-09-27
 
-# Daily incremental run: no dates. Extract uses the watermark; transform and load pick up what it wrote.
-# dq all is the final gate: its exit code is the run's verdict (see "Partition-level isolation" below).
-docker compose run --rm extract && docker compose run --rm transform && docker compose run --rm load \
-  && docker compose run --rm dbt build && docker compose run --rm dq all
+# Daily incremental run: extract -> transform -> load -> dbt build, then ALWAYS dq all (the final gate).
+# No dates: extract uses the watermark; transform and load pick up what it wrote. Exit code 1 = look at dq.latest.
+scripts/run_daily.sh
 
 # Query it
 docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sanity_checks.sql
@@ -539,13 +538,9 @@ A broken file for one day shouldn't hold back the 14 good days in the same backf
 | `transform` | Skips the day: writes no Silver, records the contract checks as FAIL in `dq.check_results`, writes the reason to `_quarantine/…/contract_violation.json`, lists the day under `blocked` in its run manifest, and keeps processing the rest | **0** if the run itself completed (a crash or an unreachable bucket is still non-zero) |
 | `load` | Loads every day in the manifest's `dates`, which are the days with valid Silver | 0 |
 | `dbt build` | Builds the marts from what is in Gold | 0 unless a model or test fails |
-| `dq all` | Runs last. `pipeline.isolated_partition` turns each blocked day into an ERROR; completeness also reports its games as missing | **1** if any ERROR was recorded in this run |
+| `dq all` | Runs last, **always** (see the runner below). `pipeline.isolated_partition` turns each blocked day into an ERROR; completeness also reports its games as missing | **1** if any ERROR was recorded in this run |
 
-```sh
-extract && transform && load && dbt build && dq all     # dq all is the final gate
-```
-
-The `&&` chain still stops at a real crash. A data problem is not a crash: it is recorded where it happens and
+A real crash still stops the work steps. A data problem is not a crash: it is recorded where it happens and
 reported once, at the end, by the gate. So the good partitions reach Gold and the marts the same morning, the
 bad one is isolated with its reason, and the run is still marked **failed**. The scheduler goes red and the alert
 fires. This is the same idea as a dead-letter queue: process what you can, park what you can't, and make the
@@ -554,6 +549,28 @@ next transform of that date writes Silver, deletes the quarantine record, and th
 
 Why not let transform exit 1? Then `load` never runs, and the good days wait on the bad one. Why not exit 0
 everywhere? Then a skipped day is a log line nobody reads. Splitting the work from the verdict avoids both.
+
+#### The daily runner: the gate always runs
+
+[scripts/run_daily.sh](scripts/run_daily.sh) runs the chain. A plain `a && b && dq all` has a hole: if extract
+crashes, `&&` skips everything after it, **including the gate**, so nothing records that today's data is
+missing. The runner closes it:
+
+| Step | Runs when | Like Airflow's |
+|---|---|---|
+| `extract`, `transform`, `load`, `dbt build` | In order, only while every earlier step succeeded. After the first failure the rest are **skipped**, because their input would be missing or stale | `trigger_rule="all_success"` (the default) |
+| `dq all` | **Always**, whatever happened above | `trigger_rule="all_done"` on the final check task |
+
+The exit code is **1 if any step failed or `dq all` recorded an ERROR**, else 0. A summary lists each step as
+`ok`, `FAILED (exit n)` or `skipped (upstream x failed)`. So when extract fails, freshness still records that
+the watermark is behind, and the run is red for the right reason. Arguments go to extract
+(`scripts/run_daily.sh --start-date 2026-06-01 --end-date 2026-06-03`).
+
+The behaviour is tested with a fake `docker` on the PATH ([tests/test_run_daily.py](tests/test_run_daily.py)):
+- every step succeeds: exit 0
+- a failed step skips the rest, but not the gate
+- a failed extract still runs the gate
+- an ERROR from the gate alone fails the run
 
 **Schema history.** The detected schema (names plus inferred types, hashed) is recorded per day in
 `dq.schema_snapshots`, so drift over time is one query:
