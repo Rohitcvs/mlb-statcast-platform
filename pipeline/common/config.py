@@ -22,6 +22,11 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "statcast")
 
 SEASON = int(os.getenv("MLB_SEASON", "2026"))
 
+# Phase 4 streaming. Inside Compose the broker is kafka:9092; from the host it is the EXTERNAL listener.
+KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9094")
+PITCHES_TOPIC = os.getenv("PITCHES_TOPIC", "pitches")
+DLQ_TOPIC = os.getenv("DLQ_TOPIC", "pitches_dlq")
+
 # Identifies this client to MLB and Baseball Savant without any personal details.
 USER_AGENT = os.getenv("HTTP_USER_AGENT", "statcast-batch-loader/0.1 (educational data pipeline; python-requests)")
 

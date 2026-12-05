@@ -1,0 +1,278 @@
+{
+ "gamePk": 822727,
+ "gameData": {
+  "status": {
+   "abstractGameState": "Final",
+   "codedGameState": "F",
+   "detailedState": "Final",
+   "statusCode": "F",
+   "startTimeTBD": false,
+   "abstractGameCode": "F"
+  }
+ },
+ "liveData": {
+  "plays": {
+   "allPlays": [
+    {
+     "about": {
+      "atBatIndex": 0,
+      "halfInning": "top",
+      "inning": 1,
+      "startTime": "2026-06-03T17:06:49.149Z"
+     },
+     "matchup": {
+      "pitcher": {
+       "id": 674841
+      },
+      "batter": {
+       "id": 681715
+      }
+     },
+     "playEvents": [
+      {
+       "index": 0,
+       "isPitch": false,
+       "type": "action",
+       "startTime": "2026-06-03T15:04:32.815Z",
+       "endTime": "2026-06-03T16:39:50.130Z",
+       "details": {
+        "description": "Status Change - Pre-Game",
+        "event": "Game Advisory"
+       }
+      },
+      {
+       "index": 1,
+       "isPitch": false,
+       "type": "action",
+       "startTime": "2026-06-03T16:39:50.130Z",
+       "endTime": "2026-06-03T17:05:56.680Z",
+       "details": {
+        "description": "Status Change - Warmup",
+        "event": "Game Advisory"
+       }
+      },
+      {
+       "index": 2,
+       "isPitch": false,
+       "type": "action",
+       "startTime": "2026-06-03T17:05:56.680Z",
+       "endTime": "2026-06-03T17:06:51.177Z",
+       "details": {
+        "description": "Status Change - In Progress",
+        "event": "Game Advisory"
+       }
+      },
+      {
+       "index": 3,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 1,
+       "startTime": "2026-06-03T17:06:51.177Z",
+       "endTime": "2026-06-03T17:06:58.669Z",
+       "details": {
+        "description": "In play, out(s)",
+        "code": "X",
+        "type": {
+         "code": "FF",
+         "description": "Four-Seam Fastball"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 92.0,
+        "endSpeed": 84.3,
+        "breaks": {
+         "spinRate": 2384
+        }
+       }
+      }
+     ]
+    },
+    {
+     "about": {
+      "atBatIndex": 1,
+      "halfInning": "top",
+      "inning": 1,
+      "startTime": "2026-06-03T17:07:23.206Z"
+     },
+     "matchup": {
+      "pitcher": {
+       "id": 674841
+      },
+      "batter": {
+       "id": 672640
+      }
+     },
+     "playEvents": [
+      {
+       "index": 0,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 1,
+       "startTime": "2026-06-03T17:07:23.206Z",
+       "endTime": "2026-06-03T17:07:28.330Z",
+       "details": {
+        "description": "Ball",
+        "code": "B",
+        "type": {
+         "code": "SI",
+         "description": "Sinker"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 92.0,
+        "endSpeed": 84.4,
+        "breaks": {
+         "spinRate": 2101
+        }
+       }
+      },
+      {
+       "index": 1,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 2,
+       "startTime": "2026-06-03T17:07:36.393Z",
+       "endTime": "2026-06-03T17:07:42.290Z",
+       "details": {
+        "description": "Called Strike",
+        "code": "C",
+        "type": {
+         "code": "SL",
+         "description": "Slider"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 81.9,
+        "endSpeed": 75.8,
+        "breaks": {
+         "spinRate": 2660
+        }
+       }
+      },
+      {
+       "index": 2,
+       "isPitch": false,
+       "type": "action",
+       "startTime": "2026-06-03T17:07:51.074Z",
+       "endTime": "2026-06-03T17:08:02.366Z",
+       "details": {
+        "description": "Batter Timeout.",
+        "event": "Batter Timeout"
+       }
+      },
+      {
+       "index": 3,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 3,
+       "startTime": "2026-06-03T17:08:02.366Z",
+       "endTime": "2026-06-03T17:08:10.389Z",
+       "details": {
+        "description": "Ball",
+        "code": "B",
+        "type": {
+         "code": "SI",
+         "description": "Sinker"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 92.3,
+        "endSpeed": 85.2,
+        "breaks": {
+         "spinRate": 2344
+        }
+       }
+      },
+      {
+       "index": 4,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 4,
+       "startTime": "2026-06-03T17:08:17.770Z",
+       "endTime": "2026-06-03T17:08:25.344Z",
+       "details": {
+        "description": "In play, out(s)",
+        "code": "X",
+        "type": {
+         "code": "SL",
+         "description": "Slider"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 83.7,
+        "endSpeed": 78.5,
+        "breaks": {
+         "spinRate": 2675
+        }
+       }
+      }
+     ]
+    },
+    {
+     "about": {
+      "atBatIndex": 2,
+      "halfInning": "top",
+      "inning": 1,
+      "startTime": "2026-06-03T17:08:48.139Z"
+     },
+     "matchup": {
+      "pitcher": {
+       "id": 674841
+      },
+      "batter": {
+       "id": 669065
+      }
+     },
+     "playEvents": [
+      {
+       "index": 0,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 1,
+       "startTime": "2026-06-03T17:08:50.000Z",
+       "endTime": "2026-06-03T17:08:55.617Z",
+       "details": {
+        "description": "Ball",
+        "code": "B",
+        "type": {
+         "code": "SL",
+         "description": "Slider"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 83.8,
+        "endSpeed": 78.3,
+        "breaks": {
+         "spinRate": 2631
+        }
+       }
+      },
+      {
+       "index": 1,
+       "isPitch": true,
+       "type": "pitch",
+       "pitchNumber": 2,
+       "startTime": "2026-06-03T17:09:04.564Z",
+       "endTime": "2026-06-03T17:09:12.080Z",
+       "details": {
+        "description": "In play, out(s)",
+        "code": "X",
+        "type": {
+         "code": "SI",
+         "description": "Sinker"
+        }
+       },
+       "pitchData": {
+        "startSpeed": 93.3,
+        "endSpeed": 86.5,
+        "breaks": {
+         "spinRate": 2371
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
