@@ -34,7 +34,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: |
+            requirements-dev.txt
+            pipeline/stream/requirements.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Lint (ruff)
@@ -112,6 +114,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Validate docker-compose.yml (all profiles)
-        run: docker compose --profile jobs config --quiet
+        run: docker compose --profile jobs --profile streaming config --quiet
       - name: Build job and dbt images
         run: docker compose --profile jobs build extract dbt
+      - name: Build the Spark streaming image (resolves the Kafka connector and JDBC driver at build time)
+        run: docker compose --profile streaming build spark

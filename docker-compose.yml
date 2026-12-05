@@ -4,7 +4,7 @@ name: mlb-statcast-platform
 # Shared settings for the three batch jobs (they all use the same Python image)
 x-job: &job
   build: .
-  image: mlb-statcast-jobs:0.3.0
+  image: mlb-statcast-jobs:0.4.0
   profiles: ["jobs"]
   environment:
     S3_ENDPOINT: http://rustfs:9000
@@ -109,7 +109,7 @@ services:
     build:
       context: .
       dockerfile: dbt/Dockerfile
-    image: mlb-statcast-dbt:0.3.0
+    image: mlb-statcast-dbt:0.4.0
     profiles: ["jobs"]
     environment:
       S3_ENDPOINT: http://rustfs:9000
@@ -139,6 +139,126 @@ services:
     command: ["all"]
     ports: []
 
+  # ---------------------------------------------------------------- Phase 4: streaming (profile "streaming")
+  #   docker compose --profile streaming up -d kafka kafka-ui spark
+  #   docker compose run --rm replay --game-pk 823617 822726 824425 --speed 60
+  # Kafka 4 runs in KRaft mode: the broker also acts as its own controller (metadata quorum), no ZooKeeper.
+  kafka:
+    image: apache/kafka:4.3.2
+    profiles: ["streaming"]
+    ports:
+      - "${KAFKA_PORT:-9094}:9094"   # EXTERNAL listener for clients on the host (localhost:9094)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      CLUSTER_ID: q106MRQdR12F3G9KuAS2zQ   # a fixed base64 UUID, generated once; kept in the volume
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # A single broker: internal topics can't be replicated 3 times.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # topics are created on purpose, with their partition count
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 20s
+      retries: 12
+    restart: unless-stopped
+
+  # One-shot: create the topics (safe to run repeatedly).
+  kafka-init:
+    image: apache/kafka:4.3.2
+    profiles: ["streaming"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic pitches --partitions 6 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic pitches_dlq --partitions 1 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic pitches,pitches_dlq
+    environment:
+      KAFKA_HEAP_OPTS: -Xmx128m
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # Web UI for topics, partitions, messages and consumer lag: http://localhost:8081
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    profiles: ["streaming"]
+    ports:
+      - "${KAFKA_UI_PORT:-8081}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      JAVA_OPTS: -Xmx256m
+    mem_limit: 512m
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The Spark Structured Streaming job, local mode, sized for a laptop (1 GB driver heap, 2 GB container).
+  spark:
+    build:
+      context: .
+      dockerfile: pipeline/stream/Dockerfile
+    image: mlb-statcast-spark:0.4.0
+    profiles: ["streaming"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+      MLB_SEASON: ${MLB_SEASON:-2026}
+      PYSPARK_SUBMIT_ARGS: --driver-memory 1g pyspark-shell
+    volumes:
+      - spark_checkpoints:/checkpoints   # offsets, commits and aggregation state survive restarts
+    ports:
+      - "${SPARK_UI_PORT:-4040}:4040"    # Spark UI: streaming query progress
+    mem_limit: 2g
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # The replayer (same image as the batch jobs): live feeds from Bronze -> Kafka.
+  replay:
+    <<: *job
+    profiles: ["streaming"]
+    entrypoint: ["python", "-m", "pipeline.stream.replay_games"]
+    environment:
+      S3_ENDPOINT: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+      KAFKA_BOOTSTRAP: kafka:9092
+    depends_on:
+      create-buckets:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
 volumes:
   rustfs_data:
   postgres_data:
+  kafka_data:
+  spark_checkpoints:
