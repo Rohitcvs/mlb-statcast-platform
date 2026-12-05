@@ -1,3 +1,4 @@
 -r requirements.txt
+-r pipeline/stream/requirements.txt   # PySpark: the Spark job's local-mode tests (the runner has Java 17+)
 pytest==9.2.0
 ruff==0.17.6

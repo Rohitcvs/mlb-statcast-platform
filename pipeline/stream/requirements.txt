@@ -1,0 +1,2 @@
+# The Spark job's extra dependencies (on top of ../../requirements.txt), pinned.
+pyspark==4.2.1
