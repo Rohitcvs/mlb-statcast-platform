@@ -21,7 +21,7 @@ T0 = datetime(2026, 4, 2, 9, 0, tzinfo=timezone.utc)
 @pytest.fixture
 def conn():
     with psycopg.connect(DSN, autocommit=True) as conn:
-        for schema in ("gold", "dq"):
+        for schema in ("gold", "dq", "stream"):  # every schema the migrations create
             conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         conn.execute("DROP TABLE IF EXISTS public.schema_migrations")
         migrate(conn)
