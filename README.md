@@ -5,7 +5,9 @@ pitch-level export politely, one day at a time, into Bronze/Silver layers in S3-
 PostgreSQL star schema with idempotent upserts. dbt computes sabermetrics (wOBA, xwOBA, FIP, whiff%, barrels),
 validated player by player against Savant's own leaderboards. A versioned data contract, schema-drift detection,
 completeness against the MLB schedule, volume and season-aware freshness checks guard every layer. A broken day
-is isolated while the good days flow, and a final gate marks the run failed.
+is isolated while the good days flow, and a final gate marks the run failed. Finished games can also be
+replayed live through Kafka into Spark Structured Streaming, which raises velocity-drop alerts from season
+baselines with exactly-once results across a crash.
 
 ## Architecture
 
@@ -48,6 +50,10 @@ data-quality history live in PostgreSQL 17.
   baseball. [More](docs/data-quality.md#thresholds-and-how-they-were-measured-out-of-sample)
 - **Isolation demo:** a day with a renamed required column is skipped, the other days in the same run load, and
   the run still exits 1. [More](docs/failure-demos.md)
+- **Streaming:** three concurrent games replayed through Kafka and Spark, with the job SIGKILLed mid-replay,
+  match Gold pitch for pitch (855 = Gold minus 4 automatic balls). The windows equal an independent
+  recomputation, late events land in exactly the predicted windows, and Strider's velocity drop raised an alert.
+  [More](docs/streaming.md)
 - **Bugs found by the checks:**
   - A cancelled game counted as played.
   - A float4 `sum()` made the marts depend on row order. Two seasons in Gold now produce byte-identical 2026 marts.
@@ -55,7 +61,7 @@ data-quality history live in PostgreSQL 17.
 ## Tech stack
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
-Docker Compose · pytest (182 tests) and ruff · GitHub Actions (lint, tests against PostgreSQL, dbt build on a
+Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Docker Compose · pytest (201 tests) and ruff · GitHub Actions (lint, tests against PostgreSQL, dbt build on a
 fixture, image build)
 
 ## Quick start
@@ -92,9 +98,10 @@ pipeline/           the Python package, run as `python -m pipeline.<step>.<modul
   transform/        contract check, typing, dedupe, row rules -> Silver Parquet + quarantine
   load/             versioned migrations, players / games / pitch upserts -> Gold
   quality/          data contract (contracts/statcast_csv.yml), drift, completeness, volume, freshness, dq CLI
-scripts/            run_daily.sh, validation/ (Savant comparisons, threshold measurement), demos/ (failure demos)
+  stream/           live feed -> pitch events, Kafka replayer, Spark velocity monitor (+ its Dockerfile)
+scripts/            run_daily.sh, validation/ (Savant comparisons, threshold measurement), demos/ (failure and stream demos)
 dbt/                staging / intermediate / marts, stat macros, data tests, CI fixture
-sql/                migrations 001-005 and analysis queries
+sql/                migrations 001-006 and analysis queries
 tests/              pytest: rules, contract and drift, checks, runner, extraction with fakes, PostgreSQL upserts
 docs/               the details, linked below
 ```
@@ -105,6 +112,7 @@ docs/               the details, linked below
 - [Validation against Savant](docs/savant-validation.md)
 - [Data quality and thresholds](docs/data-quality.md)
 - [Failure demos](docs/failure-demos.md)
+- [Streaming: Kafka + Spark](docs/streaming.md)
 - [Pipeline verification](docs/verification.md)
 - [Known limitations](docs/known-limitations.md)
 
@@ -115,7 +123,7 @@ docs/               the details, linked below
 | **1. Batch warehouse** ✅ | Bronze/Silver/Gold, idempotent loads, quarantine, star schema, CI |
 | **2. dbt sabermetrics** ✅ | wOBA, xwOBA, FIP, K−BB%, barrels, whiff%, CSW%, validated against Savant, 73 dbt tests |
 | **3. Data quality** ✅ | Data contract, schema drift, partition isolation, completeness/volume/freshness, dbt model contracts, check history |
-| 4. Streaming | Kafka for live pitch events and Spark Structured Streaming into the lake |
+| **4. Streaming** ✅ | Kafka replay of live pitch events, Spark Structured Streaming velocity windows and alerts, DLQ |
 | 5. Lakehouse | Apache Iceberg tables (schema evolution, time travel) instead of plain Parquet partitions |
 | 6. Cloud | Terraform-managed AWS: S3, RDS / Redshift, scheduled jobs |
 | 7. Dashboard | Pitcher/hitter analytics app on Gold, plus a data-quality dashboard on `dq` |
