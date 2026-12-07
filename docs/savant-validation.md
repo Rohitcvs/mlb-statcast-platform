@@ -6,10 +6,10 @@ Last re-run on 2026-12-07, after Gold's automatic-pitch flag became `is_automati
 strikes, sql/009). All unchanged; the marts were byte-identical before and after:
 - **Hitters:** PA matches for all 246; wOBA mean gap .0010 (max .007), xwOBA .0009 (max .008).
 - **Pitchers:** K%, BB%, HR and batters faced match for all 46.
-- **Whiff%:** 790 of 795 match under the chosen definition.
-- **Pitch counts per pitcher and pitch type:** 791 of 795 match Savant's arsenal leaderboard. The other 4 are
-  curveballs: Savant folds Slow Curves (CS) into CU there. Our CU + CS equals Savant's CU exactly: Gray
-  393 + 2 = 395, Lugo 430 + 64 = 494, Peralta 383 + 28 = 411, McLean 420 + 4 = 424.
+- **Whiff%:** 792 of 795 match under the chosen definition (790 before Slow Curves were mapped to Curveballs
+  for the comparison; see below), the other 3 within 0.1 pp.
+- **Pitch counts per pitcher and pitch type:** 795 of 795 match Savant's arsenal leaderboard, with Slow Curves
+  (CS) counted as Curveballs (CU) as Savant does. The marts keep CS and CU apart.
 - **CSW%:** Savant's arsenal export has no CSW% column, so it can't be checked against Savant. It is (called
   strikes + whiffs) / pitches thrown, and automatic pitches are none of those.
 
@@ -59,14 +59,22 @@ Two questions decide whiff%: do bunt attempts count as swings, and is a foul tip
 the catcher's mitt, which is a strike) a whiff? Instead of picking by reading,
 [scripts/validation/compare_whiff_definitions.py](../scripts/validation/compare_whiff_definitions.py) computes whiff% four ways for
 every pitcher + pitch type with 300+ thrown pitches and compares each to the `whiff_percent` column of Savant's 2026
-pitch-arsenal leaderboard (published to one decimal place). Pitch counts match Savant for 791 of the 795.
+pitch-arsenal leaderboard (published to one decimal place).
+
+**Slow Curves are counted as Curveballs for this comparison only.** Savant's arsenal leaderboard folds Statcast's
+Slow Curve (CS) into Curveball (CU); the marts keep them apart, like Statcast's pitch-level data. Before the
+script mapped CS to CU, 4 pitch counts differed (all curveballs, ours lower by exactly the pitcher's CS count:
+Gray 2, Lugo 64, Peralta 28, McLean 4). With the mapping, **pitch counts match Savant for 795 of 795**, and two
+more whiff% values match exactly (those curveballs were being compared without their slow curves).
 
 | Definition | Exact match | Mean diff | Mean \|diff\| | Max \|diff\| |
 |---|---:|---:|---:|---:|
-| **Bunts are swings, foul tips are whiffs (chosen)** | **790 / 795** | **−0.00 pp** | **0.00 pp** | 1.6 pp |
-| Bunts excluded, foul tips are whiffs | 307 / 795 | +0.05 pp | 0.13 pp | 1.3 pp |
+| **Bunts are swings, foul tips are whiffs (chosen)** | **792 / 795** | **−0.00 pp** | **0.00 pp** | 0.1 pp |
+| Bunts excluded, foul tips are whiffs | 307 / 795 | +0.05 pp | 0.13 pp | 0.9 pp |
 | Bunts are swings, foul tips are not whiffs (first build) | 19 / 795 | −2.30 pp | 2.30 pp | 6.7 pp |
-| Bunts excluded, foul tips are not whiffs | 9 / 795 | −2.25 pp | 2.26 pp | 6.5 pp |
+| Bunts excluded, foul tips are not whiffs | 9 / 795 | −2.25 pp | 2.25 pp | 6.5 pp |
+
+The 3 that don't match exactly are off by 0.1 pp, one rounding step of Savant's one-decimal figures.
 
 The ten pitches with the most bunt attempts against them, where the bunt rule matters most (both columns count
 foul tips as whiffs):

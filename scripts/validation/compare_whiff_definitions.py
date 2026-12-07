@@ -3,8 +3,9 @@ r"""Decide the swing/whiff definition by data: compare candidate whiff% definiti
     docker compose run --rm -T --entrypoint python -v ./scripts:/app/scripts transform \
         scripts/validation/compare_whiff_definitions.py
 
-For every pitcher + pitch type with 300+ thrown pitches, pitch counts by description are read from
-intermediate.int_pitches, and whiff% (whiffs / swings) is computed under each candidate definition below.
+For every pitcher + pitch type with 300+ thrown pitches (Slow Curves counted as Curveballs, as Savant does),
+pitch counts by description are read from intermediate.int_pitches, and whiff% (whiffs / swings) is computed
+under each candidate definition below.
 Each is compared to the whiff_percent column of Savant's 2026 pitch-arsenal leaderboard (one decimal place).
 The two questions: do bunt attempts count as swings/whiffs, and is a foul tip a whiff?
 """
@@ -24,6 +25,10 @@ URL = (
     f"?type=pitcher&pitchType=&year={config.SEASON}&team=&min=10&csv=true"
 )
 MIN_PITCHES = 300
+
+# Savant's arsenal leaderboard folds Slow Curves (CS) into Curveballs (CU); the marts keep Statcast's finer types.
+# Mapped here only, so pitch counts and whiff% are compared like for like.
+SAVANT_PITCH_TYPE = {"CS": "CU"}
 
 SWINGS = {"swinging_strike", "swinging_strike_blocked", "foul", "foul_tip", "hit_into_play"}
 PITCHOUT_SWINGS = {"swinging_pitchout", "foul_pitchout"}
@@ -64,7 +69,8 @@ def main() -> None:
     names: dict[int, str] = {}
     with psycopg.connect(config.postgres_conninfo()) as conn:
         for pitcher_id, name, pitch_type, description, n in conn.execute(SQL).fetchall():
-            counts[(pitcher_id, pitch_type)][description] = n
+            key = (pitcher_id, SAVANT_PITCH_TYPE.get(pitch_type, pitch_type))
+            counts[key][description] = counts[key].get(description, 0) + n
             names[pitcher_id] = name
 
     rows = []
