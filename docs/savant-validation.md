@@ -2,10 +2,16 @@
 
 Every player Savant lists, compared with the marts; and the whiff% definition chosen by matching Savant. Back to the [README](../README.md).
 
-Last re-run on 2026-12-06, after Gold gained `is_automatic_ball` (sql/007): PA matches for all 246 hitters; wOBA
-mean gap .0010 (max .007) and xwOBA .0009 (max .008); K%, BB%, HR and batters faced match for all 46 pitchers;
-whiff% matches 790 of 795 under the chosen definition. All unchanged; the marts were byte-identical before and
-after.
+Last re-run on 2026-12-07, after Gold's automatic-pitch flag became `is_automatic_pitch` (automatic balls and
+strikes, sql/009). All unchanged; the marts were byte-identical before and after:
+- **Hitters:** PA matches for all 246; wOBA mean gap .0010 (max .007), xwOBA .0009 (max .008).
+- **Pitchers:** K%, BB%, HR and batters faced match for all 46.
+- **Whiff%:** 790 of 795 match under the chosen definition.
+- **Pitch counts per pitcher and pitch type:** 791 of 795 match Savant's arsenal leaderboard. The other 4 are
+  curveballs: Savant folds Slow Curves (CS) into CU there. Our CU + CS equals Savant's CU exactly: Gray
+  393 + 2 = 395, Lugo 430 + 64 = 494, Peralta 383 + 28 = 411, McLean 420 + 4 = 424.
+- **CSW%:** Savant's arsenal export has no CSW% column, so it can't be checked against Savant. It is (called
+  strikes + whiffs) / pitches thrown, and automatic pitches are none of those.
 
 
 [scripts/validation/compare_savant.py](../scripts/validation/compare_savant.py) downloads Savant's 2026 expected-statistics and custom

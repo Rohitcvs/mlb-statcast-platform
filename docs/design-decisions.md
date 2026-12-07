@@ -107,13 +107,17 @@ attributes, so names and venues are stored once and queries read naturally (`JOI
   `dim_player` table is the cache: only ids not already there are requested, so each player is fetched once.
   `bats` comes from the API (`S` = switch hitter), because the pitch-level `stand` column only says which side a
   hitter stood on for that pitch.
-- **Automatic balls stay, flagged.** Savant exports an automatic ball (an automatic intentional walk, or a pitch-clock
-  violation by the pitcher) as a pitch row with `description = 'automatic_ball'`, though nothing is thrown. Gold
-  keeps these rows as Savant does, because the plate appearance's event (`intent_walk`) lives on them. It flags
-  them with `is_automatic_ball`, a stored generated column (`sql/007`), so the flag can never disagree with
-  `description`. In 2025 there are 2,348; in 2026, 2,217. Pitch-count metrics (pitches thrown, per-pitch-type
-  counts, usage %) exclude them, as well as automatic strikes; PA, wOBA and every other plate-appearance metric
-  include them. Adding the flag left all five marts byte-identical, and the Savant validation unchanged.
+- **Automatic pitches stay, flagged.** Savant exports automatic balls (automatic intentional walks, pitcher
+  pitch-clock violations) and automatic strikes (batter pitch-clock violations) as pitch rows, though nothing is
+  thrown. Gold keeps them as Savant does, because the plate appearance's event (e.g. `intent_walk`) can live on
+  them. It flags them with `is_automatic_pitch`, a stored generated column (`sql/009`, which replaced 007's
+  balls-only `is_automatic_ball`), so the flag can never disagree with `description`. That's 2,444 rows in 2025
+  (2,348 balls, 96 strikes) and 2,309 in 2026 (2,217 balls, 92 strikes). Pitch-count metrics (pitches thrown,
+  per-pitch-type counts, usage %) exclude them. They are never swings, whiffs or called strikes, so they're
+  outside whiff% and CSW% too. PA, wOBA and every other plate-appearance metric include them. Both migrations
+  left all five marts byte-identical, and the Savant validation unchanged.
+  Migration 009 drops dbt's `staging.stg_pitches` view by name first, because PostgreSQL won't drop a column a
+  view uses; the `dbt build` that always follows the load recreates it.
 
 ## Indexes
 | Index | Serves |

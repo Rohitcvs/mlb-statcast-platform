@@ -36,6 +36,24 @@ but no `commits/N` is re-run with the same offsets and the state of batch N−1,
 upserts make writing them a second time harmless. The dead-letter sink is a plain Kafka write, so it is
 at-least-once.
 
+### The same pitch sent twice: deduplication
+
+Exactly-once covers each Kafka *message*. A pitch sent twice (a second replay, or two replayers running at once)
+is two messages, and both would be counted. So both aggregations first keep only the first copy of each pitch
+key `(game_pk, at_bat_index, pitch_number)`, using `dropDuplicatesWithinWatermark`.
+
+- **Bounded state.** A key is held until the watermark passes the first copy's event time plus 5 minutes, so the
+  dedupe state is only a few minutes of pitches.
+- **Copies that arrive later** than that are older than the watermark, so the aggregations drop them as late:
+  nothing is counted twice either way.
+- **Why not plain `dropDuplicates`.** Without a watermark it keeps every key forever, the unbounded state the
+  day window avoided. With the event time added to the key, it would miss copies whose event time differs.
+- **Why not dedupe in the sink.** The aggregation would already have counted the copy; the sink only writes totals.
+
+Adding a stateful step changes the query plan, and Spark can't resume a changed stateful query from its old
+checkpoint. The checkpoint folders are therefore versioned (`velocity_windows-v2`, `pitcher_day_counts-v2`;
+`PLAN_VERSION` in the job), and a plan change starts a fresh folder instead of failing on the old one.
+
 ### Bounded state for the per-game pitch count
 
 The first version counted pitches per game and pitcher with no watermark. That state was never dropped and
@@ -58,8 +76,23 @@ at 10:00 UTC (6 a.m. Eastern), and it shares the windows query's 5-minute waterm
 - **The cost.** A pitch arriving after its day has closed (more than 5 minutes past 10:00 UTC the next morning)
   is dropped from the count. That is the same rule the velocity windows follow.
 
-The schema change is `sql/008_stream_day_counts.sql`. The query has a new name and its own checkpoint, because
-Spark can't resume a changed stateful query from the old one.
+The schema change is `sql/008_stream_day_counts.sql`.
+
+### Scaling: more partitions and executors, not a bigger container
+
+The job runs in local mode in a 2 GB container. In the runs below it peaked at 1.61, 1.72 and 1.86 GB; the dedupe
+state accounts for the latest increase. To handle a full slate of games it would scale out rather than up:
+
+- **More Kafka partitions.** A partition is the unit of parallelism; with key = game_pk, 15 concurrent games
+  spread over the partitions. Raise `pitches` from 6 to, say, 12–24 (partitions can be added, not removed, and
+  adding them moves keys, so do it before a season starts).
+- **More executors.** Run Spark on a cluster (standalone, Kubernetes or YARN) instead of `local[2]`, with
+  `spark.sql.shuffle.partitions` matched to the cores. The state store partitions by key, so state and work
+  spread across executors, and RocksDB keeps state off the JVM heap.
+- **Bounded state per executor.** Windows, day counts and the dedupe step all expire with the watermark, so
+  memory grows with the number of games in flight, not with time.
+- **Sinks.** `foreachBatch` collects to the driver, which is fine for a few hundred window rows per batch. At
+  scale, write from the executors with `foreachPartition` (or the JDBC sink) using the same upserts.
 
 ## Verification
 
@@ -67,10 +100,11 @@ Three overlapping games on 2026-06-12 were replayed at 60× (one game-hour per m
 (Strider), 822726 SEA @ WSH and 824425 DET @ CLE. Event time runs 23:11:49 → 03:35:21 UTC. Docker Desktop
 had 7.6 GB.
 
-There were two runs:
+There were three runs:
 - **Run 1 (2026-12-05):** a SIGKILL that landed between batches.
 - **Run 2 (2026-12-06):** a SIGKILL in the middle of a batch, plus the bounded counts. It ran on a new
   checkpoint directory reading only new messages, into emptied stream tables.
+- **Run 3 (2026-12-07):** deduplication (section 7), on its own fresh checkpoint.
 
 ### 1. Concurrent replay
 
@@ -83,16 +117,16 @@ There were two runs:
 
 ### 2. Reconciliation with Gold
 
-Gold keeps automatic balls, as Savant does, because the plate appearance's event (e.g. `intent_walk`) lives on
-those rows. Since `sql/007` they carry `is_automatic_ball`. The live feed has no pitch event for them
-(`isPitch = false`): nothing was thrown. So the stream is compared with Gold's thrown pitches, `NOT
-is_automatic_ball`. That's a column in Gold, not a special case in the check:
+Gold keeps automatic balls and strikes, as Savant does, because the plate appearance's event (e.g.
+`intent_walk`) can live on those rows. Since `sql/009` they carry `is_automatic_pitch`. The live feed has no pitch
+event for them (`isPitch = false`): nothing was thrown. So the stream is compared with Gold's thrown pitches,
+`NOT is_automatic_pitch`. That's a column in Gold, not a special case in the check:
 [`sql/analysis/stream_reconciliation.sql`](../sql/analysis/stream_reconciliation.sql).
 
-| game_pk | Gold rows | of which automatic balls | Gold thrown | Stream (run 2) | Pitchers differing |
+| game_pk | Gold rows | of which automatic pitches | Gold thrown | Stream (run 2) | Pitchers differing |
 |---|---:|---:|---:|---:|---:|
 | 822726 | 267 | 0 | 267 | 267 | 0 |
-| 823617 | 327 | 4 (an intentional walk, PA 39) | 323 | 323 | 0 |
+| 823617 | 327 | 4 balls (an intentional walk, PA 39), 0 strikes | 323 | 323 | 0 |
 | 824425 | 265 | 0 | 265 | 265 | 0 |
 | **Total** | **859** | **4** | **855** | **855** | **0 of 21** |
 
@@ -178,6 +212,27 @@ flowing.
 | `event_time: "half past seven"` | unparseable event_time: half past seven |
 | `game_pk: "one"` | missing or wrongly typed: game_pk |
 
+### 7. The same game replayed twice (run 3)
+
+A fresh checkpoint was used, and only Spark-produced tables were compared: counts, windows and alerts, by checksum,
+ignoring `batch_id` and timestamps.
+
+| Step | Input rows | Duplicates dropped | Dropped as late | Result |
+|---|---:|---:|---:|---|
+| 823617 replayed once | 323 | 0 | 0 | 7 pitcher rows / 323 pitches, 575 windows, 4 alert windows (Strider) |
+| 823617 replayed **again**, same checkpoint | 323 | 11 | 312 | counts, windows and alerts **identical** (same checksums) |
+| 823616 (June 13) sent by **two replayers at once** | 516 | **258** | 0 | 258 pitches = Gold's 258; windows and alerts = independent recomputation |
+
+Afterwards the reconciliation gave 823616: 258 = 258 and 823617: 323 = 323, with 0 pitchers differing. The
+recomputation matched all 995 windows and 4 alert windows exactly.
+
+The second sequential replay shows both mechanisms. Its first 312 pitches were older than the watermark, which
+was set by the first replay's last pitch, so they were dropped as late. Its last 11 pitches were still inside
+the watermark, and only the dedupe step stopped them from being counted twice. Without it those 11 would have
+doubled. The concurrent replay is the pure dedupe case: every copy arrives within seconds of the original, and
+all 258 were dropped. The streaming test `test_a_pitch_sent_twice_is_counted_once_in_the_counts_and_the_windows`
+checks the same thing, including a copy repeated inside one micro-batch.
+
 ## Run it
 
 ```sh
@@ -202,13 +257,12 @@ STREAM_SINK_DELAY_S=25 docker compose --profile streaming up -d spark
 
 ## Limitations
 
-- **Replaying the same games twice into one checkpoint double-counts.** Exactly-once covers each Kafka message.
-  A second replay produces new messages for the same pitches, and the count query counts messages. Run 2
-  therefore used a new checkpoint reading only new messages. Deduplicating on the pitch key
-  (`dropDuplicatesWithinWatermark`) would make re-replays harmless.
+- **Replaying an old game into a running checkpoint changes nothing, by design.** Its pitches are older than
+  the watermark (or duplicates). To replay old games for real, start a new checkpoint
+  (`SPARK_CHECKPOINT_DIR`, `SPARK_STARTING_OFFSETS=latest`).
 - **Dead letters are at-least-once.** After a crash, a dead letter can appear twice in `pitches_dlq`. The topic is
   an append-only log, so the demos' dead letters stay in it.
 - **Local mode, one broker.** No replication; this is a laptop setup that shows the semantics, not a cluster.
-  Spark peaked at 1.72 of its 2 GB container limit.
+  Spark peaked at 1.86 of its 2 GB container limit (see Scaling above).
 - **PySpark warns about pandas 3.** The image shares `requirements.txt` (pandas 3.1.2) with the batch jobs. The
   job never converts to pandas, so the warning doesn't affect it.

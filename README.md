@@ -51,7 +51,7 @@ data-quality history live in PostgreSQL 17.
 - **Isolation demo:** a day with a renamed required column is skipped, the other days in the same run load, and
   the run still exits 1. [More](docs/failure-demos.md)
 - **Streaming:** three concurrent games were replayed through Kafka and Spark, with the job SIGKILLed in the
-  middle of a micro-batch. They match Gold's thrown pitches exactly (855 = 859 minus 4 flagged automatic balls),
+  middle of a micro-batch. They match Gold's thrown pitches exactly (855 = 859 minus 4 flagged automatic pitches),
   and the windows equal an independent recomputation. Late events land in exactly the predicted windows, state
   is dropped when the day closes, and Strider's velocity drop raised an alert. [More](docs/streaming.md)
 - **Bugs found by the checks:**
@@ -61,7 +61,7 @@ data-quality history live in PostgreSQL 17.
 ## Tech stack
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
-Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Docker Compose · pytest (204 tests) and ruff ·
+Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Docker Compose · pytest (205 tests) and ruff ·
 GitHub Actions (lint, tests against PostgreSQL, dbt build on a fixture, image build)
 
 ## Quick start
