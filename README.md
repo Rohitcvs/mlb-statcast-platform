@@ -42,8 +42,9 @@ data-quality history live in PostgreSQL 17.
 | Game dates passing the data contract | 184 / 184 | 184 / 184 |
 
 - **Matches Savant:** plate appearances for all 246 hitters Savant lists, and K%, BB%, HR and batters faced for
-  all 46 pitchers. Innings pitched match for 45 of 46. The mean wOBA gap is .0010 and xwOBA .0009. Whiff% matches
-  for 790 of 795 pitches; validating against Savant decided whether foul tips count as whiffs.
+  all 46 pitchers. Innings pitched match for 45 of 46. The mean wOBA gap is .0010 and xwOBA .0009. Pitch counts
+  match for all 795 pitcher pitch types and whiff% for 792 (the rest within 0.1 pp); validating against Savant
+  decided whether foul tips count as whiffs.
   [More](docs/savant-validation.md)
 - **Out-of-sample thresholds:** volume thresholds measured on 2025 only flag **0 of 2,429** 2026 games and
   **0 of 184** days. The one 2025 game outside its own range is a rain-shortened 5½-inning game, which is real
