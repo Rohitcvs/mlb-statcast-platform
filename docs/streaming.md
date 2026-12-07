@@ -257,9 +257,11 @@ STREAM_SINK_DELAY_S=25 docker compose --profile streaming up -d spark
 
 ## Limitations
 
-- **Replaying an old game into a running checkpoint changes nothing, by design.** Its pitches are older than
-  the watermark (or duplicates). To replay old games for real, start a new checkpoint
-  (`SPARK_CHECKPOINT_DIR`, `SPARK_STARTING_OFFSETS=latest`).
+- **The stream is not a backfill tool.** Data older than the watermark (the newest event time seen, minus 5
+  minutes) is dropped as late; copies of pitches already seen are dropped as duplicates. Replaying an old game
+  into a running checkpoint therefore changes nothing, by design. A true backfill needs either a fresh
+  checkpoint (`SPARK_CHECKPOINT_DIR`, `SPARK_STARTING_OFFSETS=latest`, then replay) or, better for history, the
+  batch pipeline (Bronze -> Silver -> Gold), which is built to reload any range of dates.
 - **Dead letters are at-least-once.** After a crash, a dead letter can appear twice in `pitches_dlq`. The topic is
   an append-only log, so the demos' dead letters stay in it.
 - **Local mode, one broker.** No replication; this is a laptop setup that shows the semantics, not a cluster.
