@@ -33,6 +33,7 @@ select
     zone,
     pitch_result_type,
     description,
+    is_automatic_ball,
     events                        as event,
     bb_type,
     launch_speed,

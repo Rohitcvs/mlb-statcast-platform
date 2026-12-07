@@ -83,8 +83,9 @@ select
     iso_value,
     qc_flags,
 
-    -- Automatic balls/strikes (automatic intentional walks, pitch-clock violations) are records, not thrown pitches.
-    description not in ('automatic_ball', 'automatic_strike')                 as is_thrown_pitch,
+    -- Automatic balls (Gold's is_automatic_ball: automatic intentional walks, pitcher pitch-clock violations) and
+    -- automatic strikes (batter pitch-clock violations) are records, not thrown pitches.
+    not is_automatic_ball and description <> 'automatic_strike'               as is_thrown_pitch,
     description in ('{{ swing_descriptions | join("', '") }}')                as is_swing,
     description in ('{{ whiff_descriptions | join("', '") }}')                as is_whiff,
     description = 'called_strike'                                              as is_called_strike,
