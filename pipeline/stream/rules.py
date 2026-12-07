@@ -18,6 +18,12 @@ WINDOW = timedelta(minutes=10)
 SLIDE = timedelta(minutes=2)
 WATERMARK = timedelta(minutes=5)
 
+# The per-game pitch count is grouped by "baseball day": a 1-day window starting at 10:00 UTC (6 a.m. Eastern).
+# Checked on the 2025-2026 schedules in Bronze: every game played on its own date starts between 10:00 UTC and
+# 02:15 UTC the next morning, so it ends hours before the next window opens. A suspended game (started one
+# day, finished on a later one; 34 in 2025, 29 in 2026, incl. moved games) gets one row per day, by design.
+DAY_START_UTC = timedelta(hours=10)
+
 DROP_MPH = 2.0  # alert when the window's average is this far (or more) below the season baseline...
 MIN_PITCHES = 5  # ...over at least this many pitches with a measured speed
 
@@ -34,6 +40,11 @@ def window_starts(event_time: datetime, window: timedelta = WINDOW, slide: timed
         starts.append(start)
         start -= slide
     return sorted(starts)
+
+
+def baseball_day(event_time: datetime):
+    """The date of the day window containing event_time (the US date the game was played)."""
+    return (event_time - DAY_START_UTC).date()
 
 
 def watermark(max_event_time: datetime, delay: timedelta = WATERMARK) -> datetime:

@@ -224,6 +224,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
       MLB_SEASON: ${MLB_SEASON:-2026}
       PYSPARK_SUBMIT_ARGS: --driver-memory 1g pyspark-shell
+      # A new checkpoint directory = a fresh start; SPARK_STARTING_OFFSETS only applies to a new checkpoint.
+      SPARK_CHECKPOINT_DIR: ${SPARK_CHECKPOINT_DIR:-/checkpoints}
+      SPARK_STARTING_OFFSETS: ${SPARK_STARTING_OFFSETS:-earliest}
+      STREAM_SINK_DELAY_S: ${STREAM_SINK_DELAY_S:-0}   # fault injection only (docs/streaming.md); 0 = off
     volumes:
       - spark_checkpoints:/checkpoints   # offsets, commits and aggregation state survive restarts
     ports:

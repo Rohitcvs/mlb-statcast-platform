@@ -6,8 +6,9 @@ Three streaming queries read the same topic, each with its own checkpoint:
     velocity_windows  parse -> watermark -> stream-static join with season baselines -> 10-min sliding windows
                       per pitcher + pitch type -> foreachBatch upsert into stream.pitcher_velocity_windows and
                       stream.velocity_alerts
-    pitcher_counts    parse -> running pitch count per game + pitcher -> stream.pitcher_game_pitches
-                      (a second, independent stateful count, used to reconcile with Gold)
+    pitcher_day_counts parse -> watermark -> pitch count per baseball day, game and pitcher ->
+                      stream.pitcher_game_pitches (a second, independent stateful count, used to reconcile
+                      with Gold; its state is dropped once the day's window closes)
     dead_letters      rows that fail parsing -> Kafka topic pitches_dlq with the reason
 
 Why the results are effectively exactly-once:
@@ -30,6 +31,8 @@ group `velocity-monitor` (monitoring only; restarts never read them).
 import argparse
 import json
 import logging
+import os
+import time
 
 import psycopg
 from pyspark.sql import DataFrame, SparkSession
@@ -63,6 +66,10 @@ EVENT_SCHEMA = T.StructType(
     ]
 )
 CONSUMER_GROUP = "velocity-monitor"
+
+# Fault-injection only (docs/streaming.md, "mid-batch kill"): after a sink has committed its first write, it waits
+# this long before finishing, so the job can be killed while a micro-batch is half written. 0 = off.
+SINK_DELAY_S = float(os.getenv("STREAM_SINK_DELAY_S", "0"))
 
 
 def minutes(delta) -> str:
@@ -118,6 +125,15 @@ def parse(raw: DataFrame) -> tuple[DataFrame, DataFrame]:
         "key", "raw", "reason", "partition", "offset", "kafka_timestamp"
     )
     return good, bad
+
+
+def day_counts(events: DataFrame) -> DataFrame:
+    """Pitches per baseball day, game and pitcher. The day is a 1-day event-time window starting at
+    rules.DAY_START_UTC (10:00 UTC = 6 a.m. Eastern), so a whole game falls in one window, and with a watermark
+    on `events` the window's state is dropped once the day is over instead of growing forever."""
+    day = F.window("event_time", "1 day", "1 day", minutes(rules.DAY_START_UTC))
+    counts = events.groupBy(day.alias("day"), "game_pk", "pitcher_id").count()
+    return counts.select(F.to_date("day.start").alias("baseball_day"), "game_pk", "pitcher_id", "count")
 
 
 def window_stats(events: DataFrame) -> DataFrame:
@@ -193,11 +209,25 @@ WHERE (t.tracked_pitches, t.avg_speed) IS DISTINCT FROM (EXCLUDED.tracked_pitche
 """
 DELETE_ALERT = "DELETE FROM stream.velocity_alerts WHERE pitcher_id = %s AND pitch_type = %s AND window_start = %s"
 UPSERT_COUNT = """
-INSERT INTO stream.pitcher_game_pitches AS t (game_pk, pitcher_id, pitches, batch_id) VALUES (%s, %s, %s, %s)
-ON CONFLICT (game_pk, pitcher_id) DO UPDATE SET pitches = EXCLUDED.pitches, batch_id = EXCLUDED.batch_id,
-    updated_at = now()
+INSERT INTO stream.pitcher_game_pitches AS t (baseball_day, game_pk, pitcher_id, pitches, batch_id)
+VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (baseball_day, game_pk, pitcher_id) DO UPDATE SET pitches = EXCLUDED.pitches,
+    batch_id = EXCLUDED.batch_id, updated_at = now()
 WHERE t.pitches IS DISTINCT FROM EXCLUDED.pitches
 """
+
+
+def pause_mid_batch(conn, sink: str, batch_id: int) -> None:
+    """With STREAM_SINK_DELAY_S set: make what is written so far durable, then wait (the kill window)."""
+    if SINK_DELAY_S > 0:
+        conn.commit()
+        log.warning(
+            "batch %d: %s partly written and committed; pausing %.0f s (STREAM_SINK_DELAY_S)",
+            batch_id,
+            sink,
+            SINK_DELAY_S,
+        )
+        time.sleep(SINK_DELAY_S)
 
 
 def write_windows(batch: DataFrame, batch_id: int) -> None:
@@ -209,6 +239,7 @@ def write_windows(batch: DataFrame, batch_id: int) -> None:
     alerts = [r for r in rows if r.is_alert]
     with psycopg.connect(config.postgres_conninfo()) as conn, conn.cursor() as cur:
         cur.executemany(UPSERT_WINDOW, [tuple(r[c] for c in WINDOW_COLUMNS) + (batch_id,) for r in rows])
+        pause_mid_batch(conn, "windows", batch_id)
         cur.executemany(
             UPSERT_ALERT,
             [
@@ -235,7 +266,9 @@ def write_counts(batch: DataFrame, batch_id: int) -> None:
     if not rows:
         return
     with psycopg.connect(config.postgres_conninfo()) as conn, conn.cursor() as cur:
-        cur.executemany(UPSERT_COUNT, [(r.game_pk, r.pitcher_id, r["count"], batch_id) for r in rows])
+        cur.executemany(UPSERT_COUNT, [(r.baseball_day, r.game_pk, r.pitcher_id, r["count"], batch_id) for r in rows])
+        pause_mid_batch(conn, "counts", batch_id)
+    log.info("batch %d: %d pitcher-day count rows", batch_id, len(rows))
 
 
 # ---------------------------------------------------------------- consumer lag for monitoring
@@ -270,6 +303,34 @@ class OffsetCommitter(StreamingQueryListener):
                 self.consumer.commit(offsets=offsets, asynchronous=False)
             except Exception as exc:  # noqa: BLE001 - monitoring must never stop the job
                 log.warning("could not commit offsets for monitoring: %s", exc)
+
+    def onQueryIdle(self, event):
+        pass
+
+    def onQueryTerminated(self, event):
+        pass
+
+
+class ProgressLogger(StreamingQueryListener):
+    """One line per micro-batch: rows read, rows held in aggregation state, and the watermark."""
+
+    def onQueryStarted(self, event):
+        pass
+
+    def onQueryProgress(self, event):
+        progress = event.progress
+        state = sum(op.numRowsTotal for op in progress.stateOperators)
+        dropped = sum(op.numRowsDroppedByWatermark for op in progress.stateOperators)
+        if progress.stateOperators:
+            log.info(
+                "%s batch %d: %d input rows, %d state rows, %d dropped as late, watermark %s",
+                progress.name,
+                progress.batchId,
+                progress.numInputRows,
+                state,
+                dropped,
+                (progress.eventTime or {}).get("watermark"),
+            )
 
     def onQueryIdle(self, event):
         pass
@@ -323,7 +384,17 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("py4j").setLevel(logging.WARNING)  # one INFO line per JVM -> Python callback otherwise
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint-dir", default="/checkpoints")
+    parser.add_argument(
+        "--checkpoint-dir",
+        default=os.getenv("SPARK_CHECKPOINT_DIR", "/checkpoints"),
+        help="a new directory = a fresh start (offsets and state); the old one is left as it is",
+    )
+    parser.add_argument(
+        "--starting-offsets",
+        choices=["earliest", "latest"],
+        default=os.getenv("SPARK_STARTING_OFFSETS", "earliest"),
+        help="where a NEW checkpoint starts reading the topic; ignored once the checkpoint exists",
+    )
     parser.add_argument("--trigger-seconds", type=int, default=5)
     parser.add_argument("--season", type=int, default=config.SEASON, help="season of the velocity baselines")
     args = parser.parse_args()
@@ -334,21 +405,23 @@ def main() -> None:
     spark = spark_session()
     spark.sparkContext.setLogLevel("WARN")
     spark.streams.addListener(OffsetCommitter(config.KAFKA_BOOTSTRAP, "velocity_windows"))
+    spark.streams.addListener(ProgressLogger())
+    if SINK_DELAY_S > 0:
+        log.warning("STREAM_SINK_DELAY_S=%s: fault-injection mode, every sink pauses mid-batch", SINK_DELAY_S)
 
     raw = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", config.KAFKA_BOOTSTRAP)
         .option("subscribe", config.PITCHES_TOPIC)
-        .option("startingOffsets", "earliest")  # only used on the very first run; afterwards the checkpoint
+        .option("startingOffsets", args.starting_offsets)  # only for a new checkpoint; afterwards the checkpoint
         .option("maxOffsetsPerTrigger", 5000)
         .load()
     )
     good, bad = parse(raw)
     trigger = {"processingTime": f"{args.trigger_seconds} seconds"}
 
-    windows = window_stats(
-        with_baseline(good.withWatermark("event_time", minutes(rules.WATERMARK)), season_baselines(spark, args.season))
-    )
+    watermarked = good.withWatermark("event_time", minutes(rules.WATERMARK))
+    windows = window_stats(with_baseline(watermarked, season_baselines(spark, args.season)))
     (
         windows.writeStream.queryName("velocity_windows")
         .outputMode("update")  # emit a window every time it changes (low latency); the upsert keeps it current
@@ -358,12 +431,12 @@ def main() -> None:
         .start()
     )
     (
-        good.groupBy("game_pk", "pitcher_id")
-        .count()
-        .writeStream.queryName("pitcher_counts")
+        # A different stateful query than the old unbounded `pitcher_counts`, so it has its own checkpoint.
+        day_counts(watermarked)
+        .writeStream.queryName("pitcher_day_counts")
         .outputMode("update")
         .foreachBatch(write_counts)
-        .option("checkpointLocation", f"{args.checkpoint_dir}/pitcher_counts")
+        .option("checkpointLocation", f"{args.checkpoint_dir}/pitcher_day_counts")
         .trigger(**trigger)
         .start()
     )

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from pipeline.stream.rules import is_velocity_drop, open_windows, watermark, window_starts
+from pipeline.stream.rules import baseball_day, is_velocity_drop, open_windows, watermark, window_starts
 
 
 def t(hhmmss: str) -> datetime:
@@ -54,3 +54,9 @@ def test_velocity_drop_rule():
 def test_window_math_uses_utc_epoch_alignment():
     starts = window_starts(datetime(2026, 6, 12, 23, 17, 30, tzinfo=timezone.utc))
     assert all(s.minute % 2 == 0 and s.second == 0 for s in starts)
+
+
+def test_a_night_game_stays_on_its_us_date_and_the_day_turns_at_10_utc():
+    assert baseball_day(datetime.fromisoformat("2026-06-13T03:35:21+00:00")).isoformat() == "2026-06-12"
+    assert baseball_day(datetime.fromisoformat("2026-06-13T09:59:59+00:00")).isoformat() == "2026-06-12"
+    assert baseball_day(datetime.fromisoformat("2026-06-13T10:00:00+00:00")).isoformat() == "2026-06-13"

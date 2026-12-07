@@ -18,7 +18,7 @@ from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
 from pipeline.stream import rules  # noqa: E402
-from pipeline.stream.velocity_monitor import parse, window_stats, with_baseline  # noqa: E402
+from pipeline.stream.velocity_monitor import day_counts, parse, window_stats, with_baseline  # noqa: E402
 
 PITCHER, OTHER = 675911, 999999
 KAFKA_ROW = T.StructType(  # the columns the Kafka source gives the job
@@ -94,6 +94,30 @@ def kafka_rows(spark, values: list[str]):
     return spark.createDataFrame([(b"k", v.encode(), 0, i, now) for i, v in enumerate(values)], KAFKA_ROW)
 
 
+class FileStream:
+    """A streaming source that looks like Kafka to parse(): each write() is a new file, read as one micro-batch."""
+
+    def __init__(self, spark, tmp_path):
+        self.dir = tmp_path / "in"
+        self.dir.mkdir()
+        self.files = 0
+        self.raw = (
+            spark.readStream.schema(FILE_ROW)
+            .json(str(self.dir))
+            .selectExpr(
+                "cast(key as binary) as key", "cast(value as binary) as value", "partition", "offset", "timestamp"
+            )
+        )
+
+    def write(self, *values: str) -> None:
+        lines = [
+            json.dumps({"key": "k", "value": v, "partition": 0, "offset": i, "timestamp": "2026-06-12T23:00:00Z"})
+            for i, v in enumerate(values)
+        ]
+        self.files += 1
+        (self.dir / f"{self.files:03d}.json").write_text("\n".join(lines) + "\n")
+
+
 # ---------------------------------------------------------------- parsing
 
 
@@ -158,8 +182,7 @@ def test_window_stats_flags_a_velocity_drop_only_with_enough_tracked_pitches(spa
 
 
 def test_late_events_reach_exactly_the_windows_rules_py_predicts(spark, tmp_path):
-    source = tmp_path / "in"
-    source.mkdir()
+    stream = FileStream(spark, tmp_path)
     baselines = spark.createDataFrame(
         [(PITCHER, "FF", 95.0)], "pitcher_id int, pitch_type string, baseline_speed double"
     )
@@ -169,12 +192,7 @@ def test_late_events_reach_exactly_the_windows_rules_py_predicts(spark, tmp_path
         for r in batch.collect():
             latest[utc(r.window_start)] = r.pitches
 
-    raw = (
-        spark.readStream.schema(FILE_ROW)
-        .json(str(source))
-        .selectExpr("cast(key as binary) as key", "cast(value as binary) as value", "partition", "offset", "timestamp")
-    )
-    good, _ = parse(raw)
+    good, _ = parse(stream.raw)
     query = (
         window_stats(with_baseline(good.withWatermark("event_time", "5 minutes"), baselines))
         .writeStream.outputMode("update")
@@ -184,11 +202,7 @@ def test_late_events_reach_exactly_the_windows_rules_py_predicts(spark, tmp_path
     )
 
     def send(name: str, *values: str) -> dict:
-        lines = [
-            json.dumps({"key": "k", "value": v, "partition": 0, "offset": i, "timestamp": "2026-06-12T23:00:00Z"})
-            for i, v in enumerate(values)
-        ]
-        (source / f"{name}.json").write_text("\n".join(lines) + "\n")
+        stream.write(*values)
         query.processAllAvailable()
         return dict(latest)
 
@@ -214,3 +228,52 @@ def test_late_events_reach_exactly_the_windows_rules_py_predicts(spark, tmp_path
     assert set(rules.window_starts(late["3_min"])) <= changed
     assert set(rules.window_starts(late["10_min"])) & changed == {t("23:26:00"), t("23:28:00"), t("23:30:00")}
     assert not set(rules.window_starts(late["16_min"])) & changed
+
+
+# ---------------------------------------------------------------- per-game counts: bounded state
+
+
+def test_day_counts_keep_a_night_game_in_one_day_and_drop_the_day_once_it_closes(spark, tmp_path):
+    stream = FileStream(spark, tmp_path)
+    latest: dict[tuple, int] = {}  # what the upsert sink would hold
+
+    def sink(batch, _batch_id):
+        for r in batch.collect():
+            latest[(r.baseball_day.isoformat(), r.game_pk, r.pitcher_id)] = r["count"]
+
+    good, _ = parse(stream.raw)
+    query = (
+        day_counts(good.withWatermark("event_time", "5 minutes"))
+        .writeStream.outputMode("update")
+        .foreachBatch(sink)
+        .option("checkpointLocation", str(tmp_path / "checkpoint"))
+        .start()
+    )
+
+    def send(*values: str) -> dict:
+        stream.write(*values)
+        query.processAllAvailable()
+        return query.lastProgress["stateOperators"][0]
+
+    def at(value: str) -> datetime:
+        return datetime.fromisoformat(value + "+00:00")
+
+    try:
+        # A June 12 night game: first pitch 23:10 UTC, last one past midnight UTC, at 03:35 on June 13.
+        send(event(at("2026-06-12T23:10:00")), event(at("2026-06-12T23:10:30"), pitcher=OTHER))
+        state = send(event(at("2026-06-13T03:35:00")))
+        assert latest == {("2026-06-12", 823617, PITCHER): 2, ("2026-06-12", 823617, OTHER): 1}
+        assert state["numRowsTotal"] == 2
+
+        # June 13's first pitch, after 10:00 UTC + the 5-minute watermark: June 12 is over, its two rows leave the
+        # state (this batch moves the watermark, the next one evicts).
+        send(event(at("2026-06-13T16:05:00"), game_pk=823700))
+        state = send()
+        assert state["numRowsTotal"] == 1
+
+        # A pitch for the closed day is now too late for its window: dropped, the stored count stays 2.
+        state = send(event(at("2026-06-12T23:59:00")))
+        assert state["numRowsDroppedByWatermark"] == 1
+        assert latest[("2026-06-12", 823617, PITCHER)] == 2
+    finally:
+        query.stop()
