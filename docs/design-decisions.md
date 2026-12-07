@@ -107,6 +107,13 @@ attributes, so names and venues are stored once and queries read naturally (`JOI
   `dim_player` table is the cache: only ids not already there are requested, so each player is fetched once.
   `bats` comes from the API (`S` = switch hitter), because the pitch-level `stand` column only says which side a
   hitter stood on for that pitch.
+- **Automatic balls stay, flagged.** Savant exports an automatic ball (an automatic intentional walk, or a pitch-clock
+  violation by the pitcher) as a pitch row with `description = 'automatic_ball'`, though nothing is thrown. Gold
+  keeps these rows as Savant does, because the plate appearance's event (`intent_walk`) lives on them. It flags
+  them with `is_automatic_ball`, a stored generated column (`sql/007`), so the flag can never disagree with
+  `description`. In 2025 there are 2,348; in 2026, 2,217. Pitch-count metrics (pitches thrown, per-pitch-type
+  counts, usage %) exclude them, as well as automatic strikes; PA, wOBA and every other plate-appearance metric
+  include them. Adding the flag left all five marts byte-identical, and the Savant validation unchanged.
 
 ## Indexes
 | Index | Serves |

@@ -2,6 +2,11 @@
 
 Every player Savant lists, compared with the marts; and the whiff% definition chosen by matching Savant. Back to the [README](../README.md).
 
+Last re-run on 2026-12-06, after Gold gained `is_automatic_ball` (sql/007): PA matches for all 246 hitters; wOBA
+mean gap .0010 (max .007) and xwOBA .0009 (max .008); K%, BB%, HR and batters faced match for all 46 pitchers;
+whiff% matches 790 of 795 under the chosen definition. All unchanged; the marts were byte-identical before and
+after.
+
 
 [scripts/validation/compare_savant.py](../scripts/validation/compare_savant.py) downloads Savant's 2026 expected-statistics and custom
 pitcher leaderboards and compares every player they list (246 hitters, 46 pitchers):

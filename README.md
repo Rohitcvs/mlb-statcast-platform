@@ -50,10 +50,10 @@ data-quality history live in PostgreSQL 17.
   baseball. [More](docs/data-quality.md#thresholds-and-how-they-were-measured-out-of-sample)
 - **Isolation demo:** a day with a renamed required column is skipped, the other days in the same run load, and
   the run still exits 1. [More](docs/failure-demos.md)
-- **Streaming:** three concurrent games replayed through Kafka and Spark, with the job SIGKILLed mid-replay,
-  match Gold pitch for pitch (855 = Gold minus 4 automatic balls). The windows equal an independent
-  recomputation, late events land in exactly the predicted windows, and Strider's velocity drop raised an alert.
-  [More](docs/streaming.md)
+- **Streaming:** three concurrent games were replayed through Kafka and Spark, with the job SIGKILLed in the
+  middle of a micro-batch. They match Gold's thrown pitches exactly (855 = 859 minus 4 flagged automatic balls),
+  and the windows equal an independent recomputation. Late events land in exactly the predicted windows, state
+  is dropped when the day closes, and Strider's velocity drop raised an alert. [More](docs/streaming.md)
 - **Bugs found by the checks:**
   - A cancelled game counted as played.
   - A float4 `sum()` made the marts depend on row order. Two seasons in Gold now produce byte-identical 2026 marts.
@@ -61,13 +61,17 @@ data-quality history live in PostgreSQL 17.
 ## Tech stack
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
-Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Docker Compose · pytest (201 tests) and ruff · GitHub Actions (lint, tests against PostgreSQL, dbt build on a
-fixture, image build)
+Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Docker Compose · pytest (204 tests) and ruff ·
+GitHub Actions (lint, tests against PostgreSQL, dbt build on a fixture, image build)
 
 ## Quick start
 
 Requires Docker with Compose v2. Local development credentials only: RustFS `localhost:9000` and console `:9001`
 (rustfsadmin / rustfsadmin), PostgreSQL `localhost:5432` (statcast / statcast).
+
+Host ports are set in `.env` (copy `.env.example`). If another PostgreSQL already holds 5432, set for example
+`POSTGRES_PORT=5433`; containers still reach it on 5432 over the Compose network. Scripts run on the host read
+`POSTGRES_PORT` from the environment, so export it there too.
 
 ```sh
 docker compose up -d rustfs postgres create-buckets && docker compose --profile jobs build
@@ -101,7 +105,7 @@ pipeline/           the Python package, run as `python -m pipeline.<step>.<modul
   stream/           live feed -> pitch events, Kafka replayer, Spark velocity monitor (+ its Dockerfile)
 scripts/            run_daily.sh, validation/ (Savant comparisons, threshold measurement), demos/ (failure and stream demos)
 dbt/                staging / intermediate / marts, stat macros, data tests, CI fixture
-sql/                migrations 001-006 and analysis queries
+sql/                migrations 001-008 and analysis queries
 tests/              pytest: rules, contract and drift, checks, runner, extraction with fakes, PostgreSQL upserts
 docs/               the details, linked below
 ```
