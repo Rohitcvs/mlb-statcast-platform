@@ -3,10 +3,10 @@
     python -m pipeline.stream.velocity_monitor          (the `spark` Compose service, profile "streaming")
 
 Three streaming queries read the same topic, each with its own checkpoint:
-    velocity_windows  parse -> watermark -> stream-static join with season baselines -> 10-min sliding windows
-                      per pitcher + pitch type -> foreachBatch upsert into stream.pitcher_velocity_windows and
-                      stream.velocity_alerts
-    pitcher_day_counts parse -> watermark -> pitch count per baseball day, game and pitcher ->
+    velocity_windows  parse -> watermark -> drop duplicate pitches -> stream-static join with season baselines
+                      -> 10-min sliding windows per pitcher + pitch type -> foreachBatch upsert into
+                      stream.pitcher_velocity_windows and stream.velocity_alerts
+    pitcher_day_counts parse -> watermark -> drop duplicate pitches -> pitch count per baseball day, game and pitcher ->
                       stream.pitcher_game_pitches (a second, independent stateful count, used to reconcile
                       with Gold; its state is dropped once the day's window closes)
     dead_letters      rows that fail parsing -> Kafka topic pitches_dlq with the reason
@@ -19,8 +19,10 @@ Why the results are effectively exactly-once:
     3. After a crash, Spark restarts from the checkpoint: a batch with offsets/N but no commits/N is run
        again with exactly the same offsets and the state as of batch N-1, so it produces the same rows.
     4. The sink upserts on a natural key, so writing those rows a second time changes nothing.
-   Replay-able source + checkpoint + idempotent sink = each pitch affects the results once, even though a
-   batch may be *processed* twice. (The Kafka sink for dead letters has no idempotent key, so it is
+   Replay-able source + checkpoint + idempotent sink = each MESSAGE affects the results once, even though a
+   batch may be *processed* twice. On top of that, both aggregations drop repeated pitches (the same game_pk,
+   at_bat_index, pitch_number), so a pitch sent twice (a second replay, a producer re-sent by hand) is counted
+   once too. (The Kafka sink for dead letters has no idempotent key, so it is
    at-least-once: after a crash a dead letter can appear twice.)
 
 Spark does not use Kafka consumer groups to track progress; the checkpoint is the source of truth. So that
@@ -66,6 +68,12 @@ EVENT_SCHEMA = T.StructType(
     ]
 )
 CONSUMER_GROUP = "velocity-monitor"
+PITCH_KEY = ["game_pk", "at_bat_index", "pitch_number"]  # one pitch, however many times it is sent
+
+# Version of the stateful query plans, part of their checkpoint directory. Spark can't resume a stateful query
+# whose plan changed from its old checkpoint, so a change (e.g. adding the dedupe step) bumps this and starts a
+# new checkpoint instead of failing on the old one. v2: drop duplicate pitches before aggregating.
+PLAN_VERSION = 2
 
 # Fault-injection only (docs/streaming.md, "mid-batch kill"): after a sink has committed its first write, it waits
 # this long before finishing, so the job can be killed while a micro-batch is half written. 0 = off.
@@ -125,6 +133,14 @@ def parse(raw: DataFrame) -> tuple[DataFrame, DataFrame]:
         "key", "raw", "reason", "partition", "offset", "kafka_timestamp"
     )
     return good, bad
+
+
+def dedupe(events: DataFrame) -> DataFrame:
+    """Keep the first copy of each pitch. dropDuplicatesWithinWatermark keeps a key in state until the watermark
+    passes the first copy's event_time + the watermark delay, so the state stays a few minutes of pitches; a copy
+    arriving after that is older than the watermark and is dropped as late by the aggregations anyway.
+    `events` must have a watermark."""
+    return events.dropDuplicatesWithinWatermark(PITCH_KEY)
 
 
 def day_counts(events: DataFrame) -> DataFrame:
@@ -321,14 +337,16 @@ class ProgressLogger(StreamingQueryListener):
         progress = event.progress
         state = sum(op.numRowsTotal for op in progress.stateOperators)
         dropped = sum(op.numRowsDroppedByWatermark for op in progress.stateOperators)
+        duplicates = sum(int(op.customMetrics.get("numDroppedDuplicateRows", 0)) for op in progress.stateOperators)
         if progress.stateOperators:
             log.info(
-                "%s batch %d: %d input rows, %d state rows, %d dropped as late, watermark %s",
+                "%s batch %d: %d input rows, %d duplicates dropped, %d dropped as late, %d state rows, watermark %s",
                 progress.name,
                 progress.batchId,
                 progress.numInputRows,
-                state,
+                duplicates,
                 dropped,
+                state,
                 (progress.eventTime or {}).get("watermark"),
             )
 
@@ -420,23 +438,22 @@ def main() -> None:
     good, bad = parse(raw)
     trigger = {"processingTime": f"{args.trigger_seconds} seconds"}
 
-    watermarked = good.withWatermark("event_time", minutes(rules.WATERMARK))
-    windows = window_stats(with_baseline(watermarked, season_baselines(spark, args.season)))
+    pitches = dedupe(good.withWatermark("event_time", minutes(rules.WATERMARK)))
+    windows = window_stats(with_baseline(pitches, season_baselines(spark, args.season)))
     (
         windows.writeStream.queryName("velocity_windows")
         .outputMode("update")  # emit a window every time it changes (low latency); the upsert keeps it current
         .foreachBatch(write_windows)
-        .option("checkpointLocation", f"{args.checkpoint_dir}/velocity_windows")
+        .option("checkpointLocation", f"{args.checkpoint_dir}/velocity_windows-v{PLAN_VERSION}")
         .trigger(**trigger)
         .start()
     )
     (
-        # A different stateful query than the old unbounded `pitcher_counts`, so it has its own checkpoint.
-        day_counts(watermarked)
+        day_counts(pitches)
         .writeStream.queryName("pitcher_day_counts")
         .outputMode("update")
         .foreachBatch(write_counts)
-        .option("checkpointLocation", f"{args.checkpoint_dir}/pitcher_day_counts")
+        .option("checkpointLocation", f"{args.checkpoint_dir}/pitcher_day_counts-v{PLAN_VERSION}")
         .trigger(**trigger)
         .start()
     )

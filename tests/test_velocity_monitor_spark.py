@@ -18,7 +18,7 @@ from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
 from pipeline.stream import rules  # noqa: E402
-from pipeline.stream.velocity_monitor import day_counts, parse, window_stats, with_baseline  # noqa: E402
+from pipeline.stream.velocity_monitor import day_counts, dedupe, parse, window_stats, with_baseline  # noqa: E402
 
 PITCHER, OTHER = 675911, 999999
 KAFKA_ROW = T.StructType(  # the columns the Kafka source gives the job
@@ -277,3 +277,63 @@ def test_day_counts_keep_a_night_game_in_one_day_and_drop_the_day_once_it_closes
         assert latest[("2026-06-12", 823617, PITCHER)] == 2
     finally:
         query.stop()
+
+
+# ---------------------------------------------------------------- the same pitch sent twice
+
+
+def test_a_pitch_sent_twice_is_counted_once_in_the_counts_and_the_windows(spark, tmp_path):
+    stream = FileStream(spark, tmp_path)
+    baselines = spark.createDataFrame(
+        [(PITCHER, "FF", 95.0)], "pitcher_id int, pitch_type string, baseline_speed double"
+    )
+    counts: dict[tuple, int] = {}
+    windows: dict = {}
+
+    def count_sink(batch, _batch_id):
+        for r in batch.collect():
+            counts[(r.game_pk, r.pitcher_id)] = r["count"]
+
+    def window_sink(batch, _batch_id):
+        for r in batch.collect():
+            windows[utc(r.window_start)] = (r.pitches, r.tracked_pitches, r.avg_speed, r.is_alert)
+
+    good, _ = parse(stream.raw)
+    pitches = dedupe(good.withWatermark("event_time", "5 minutes"))
+    queries = [
+        day_counts(pitches)
+        .writeStream.outputMode("update")
+        .foreachBatch(count_sink)
+        .option("checkpointLocation", str(tmp_path / "counts"))
+        .start(),
+        window_stats(with_baseline(pitches, baselines))
+        .writeStream.outputMode("update")
+        .foreachBatch(window_sink)
+        .option("checkpointLocation", str(tmp_path / "windows"))
+        .start(),
+    ]
+
+    def send(*values: str) -> int:
+        stream.write(*values)
+        for query in queries:
+            query.processAllAvailable()
+        ops = queries[0].lastProgress["stateOperators"]
+        return sum(int(op["customMetrics"].get("numDroppedDuplicateRows", 0)) for op in ops)
+
+    try:
+        game = [event(t(f"23:16:{s:02d}"), speed=92.0) for s in (0, 10, 20, 30, 40)]  # 5 pitches, 3 mph down
+        assert send(*game) == 0
+        first_counts, first_windows = dict(counts), dict(windows)
+        assert first_counts == {(823617, PITCHER): 5}
+        assert all(w == (5, 5, pytest.approx(92.0), True) for w in first_windows.values())
+
+        # The whole game again (a second replay) and one copy twice inside a single batch: nothing changes.
+        assert send(*game, game[0]) == 6
+        assert counts == first_counts and windows == first_windows
+
+        # A genuinely new pitch still counts.
+        send(event(t("23:16:50"), speed=92.0))
+        assert counts == {(823617, PITCHER): 6}
+    finally:
+        for query in queries:
+            query.stop()
