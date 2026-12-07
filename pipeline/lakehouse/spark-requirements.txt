@@ -1,0 +1,3 @@
+# The lakehouse image's Spark, pinned separately: Iceberg 1.12.0 publishes a Spark runtime for Spark 4.1 (not yet
+# for 4.2, which the streaming image uses), so this image runs PySpark 4.1.
+pyspark==4.1.4

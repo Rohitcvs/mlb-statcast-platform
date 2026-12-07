@@ -27,6 +27,11 @@ KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9094")
 PITCHES_TOPIC = os.getenv("PITCHES_TOPIC", "pitches")
 DLQ_TOPIC = os.getenv("DLQ_TOPIC", "pitches_dlq")
 
+# Phase 5 lakehouse: an Iceberg REST catalog; table data and metadata live in this bucket.
+ICEBERG_REST_URI = os.getenv("ICEBERG_REST_URI", "http://localhost:8181")
+LAKEHOUSE_BUCKET = os.getenv("LAKEHOUSE_BUCKET", "lakehouse")
+ICEBERG_TABLE = os.getenv("ICEBERG_TABLE", "silver.pitches")  # namespace.table
+
 # Identifies this client to MLB and Baseball Savant without any personal details.
 USER_AGENT = os.getenv("HTTP_USER_AGENT", "statcast-batch-loader/0.1 (educational data pipeline; python-requests)")
 

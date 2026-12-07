@@ -64,7 +64,7 @@ services:
           echo "Waiting for RustFS..."
           sleep 2
         done
-        for b in bronze silver; do
+        for b in bronze silver lakehouse; do
           if aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$b" > /dev/null 2>&1; then
             echo "Bucket $$b already exists"
           else
@@ -261,8 +261,64 @@ services:
       kafka-init:
         condition: service_completed_successfully
 
+  # ---------------------------------------------------------------- Phase 5: lakehouse (profile "lakehouse")
+  #   docker compose --profile lakehouse up -d iceberg-rest
+  #   docker compose --profile lakehouse run --rm lakehouse pipeline.lakehouse.load_iceberg --season 2026
+  # Iceberg REST catalog: the Apache Iceberg project's own image (apache/iceberg-rest-fixture), pinned to its newest
+  # versioned tag. It keeps the catalog (table name -> current metadata file) in SQLite on a volume; table data and
+  # metadata files go to RustFS. A test-grade catalog: no auth, one node. See docs/iceberg.md.
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1@sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f
+    profiles: ["lakehouse"]
+    ports:
+      - "${ICEBERG_REST_PORT:-8181}:8181"
+    environment:
+      CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db   # on the volume below, so it survives restarts
+      CATALOG_WAREHOUSE: s3://lakehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://rustfs:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+      AWS_REGION: us-east-1
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    volumes:
+      - iceberg_catalog:/home/iceberg
+    mem_limit: 512m
+    depends_on:
+      create-buckets:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Lakehouse tools: PyIceberg loads and audits, Spark 4.1 + Iceberg for SQL and maintenance, DuckDB for reads.
+  #   docker compose --profile lakehouse run --rm lakehouse <python module> [args]
+  lakehouse:
+    build:
+      context: .
+      dockerfile: pipeline/lakehouse/Dockerfile
+    image: mlb-statcast-lakehouse:0.5.0
+    profiles: ["lakehouse"]
+    environment:
+      S3_ENDPOINT: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+      ICEBERG_REST_URI: http://iceberg-rest:8181
+      PYSPARK_SUBMIT_ARGS: --driver-memory 1g pyspark-shell
+    mem_limit: 2g
+    depends_on:
+      iceberg-rest:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
 volumes:
   rustfs_data:
   postgres_data:
   kafka_data:
   spark_checkpoints:
+  iceberg_catalog:
