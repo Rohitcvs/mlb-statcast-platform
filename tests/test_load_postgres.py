@@ -55,7 +55,7 @@ THREE_PITCHES = ({}, {"pitch_number": "2", "release_speed": "96.0"}, {"at_bat_nu
 def test_migrations_are_recorded_and_not_reapplied(conn):
     assert migrate(conn) == []
     versions = [r[0] for r in conn.execute("SELECT version FROM public.schema_migrations ORDER BY 1")]
-    assert versions == ["001", "002", "003", "004", "005", "006", "007", "008"]
+    assert versions == ["001", "002", "003", "004", "005", "006", "007", "008", "009"]
 
 
 def test_edited_migration_is_detected(conn, tmp_path):
@@ -117,15 +117,22 @@ def test_warning_flags_reach_gold_and_update_on_reload(conn):
     assert row == (["slow_pitch", "unusual_spin"],)
 
 
-def test_automatic_balls_are_flagged_by_the_database_and_follow_corrections(conn):
-    auto = {"pitch_number": "2", "description": "automatic_ball", "pitch_type": "", "release_speed": "", "type": "B"}
-    load(conn, silver({}, auto))
-    flags = dict(conn.execute("SELECT pitch_number, is_automatic_ball FROM gold.fact_pitch").fetchall())
-    assert flags == {1: False, 2: True}  # kept in Gold (as in Savant), flagged
+def test_automatic_pitches_are_flagged_by_the_database_and_follow_corrections(conn):
+    auto = {"description": "automatic_ball", "pitch_type": "", "release_speed": "", "type": "B"}
+    strike = {
+        "pitch_number": "2",
+        "description": "automatic_strike",
+        "pitch_type": "",
+        "release_speed": "",
+        "type": "S",
+    }
+    load(conn, silver(auto, strike, {"pitch_number": "3"}))
+    flags = dict(conn.execute("SELECT pitch_number, is_automatic_pitch FROM gold.fact_pitch").fetchall())
+    assert flags == {1: True, 2: True, 3: False}  # kept in Gold (as in Savant), flagged
 
     # The flag is generated from description, so a corrected row can't keep a stale flag.
-    load(conn, silver({}, {**auto, "description": "ball"}))
-    row = conn.execute("SELECT is_automatic_ball FROM gold.fact_pitch WHERE pitch_number = 2").fetchone()
+    load(conn, silver(auto, {**strike, "description": "called_strike"}, {"pitch_number": "3"}))
+    row = conn.execute("SELECT is_automatic_pitch FROM gold.fact_pitch WHERE pitch_number = 2").fetchone()
     assert row == (False,)
 
 

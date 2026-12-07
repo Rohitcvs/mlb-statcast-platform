@@ -219,7 +219,7 @@ def load_day(conn, day: date, day_df: pd.DataFrame, games: pd.DataFrame) -> dict
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(upsert_sql("gold.dim_game", GAME_COLUMNS, ["game_pk"]), records(games))
 
-        # INCLUDING GENERATED: generated columns (is_automatic_ball) are computed in the stage table too.
+        # INCLUDING GENERATED: generated columns (is_automatic_pitch) are computed in the stage table too.
         cur.execute(
             "CREATE TEMP TABLE stage_pitch (LIKE gold.fact_pitch INCLUDING DEFAULTS INCLUDING GENERATED) ON COMMIT DROP"
         )

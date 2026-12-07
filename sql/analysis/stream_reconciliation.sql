@@ -1,7 +1,7 @@
 -- Stream vs Gold: pitches per game and pitcher, for every game the stream has seen.
 --   docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/stream_reconciliation.sql
--- Gold keeps automatic balls (as Savant does) but flags them; they were never thrown, the live feed has no pitch
--- event for them, so the stream can only ever match Gold's thrown pitches: NOT is_automatic_ball.
+-- Gold keeps automatic balls and strikes (as Savant does) but flags them; they were never thrown and the live feed
+-- has no pitch event for them, so the stream can only ever match Gold's thrown pitches: NOT is_automatic_pitch.
 -- The stream counts per baseball day (a suspended game has a row per day), so it is summed per game first.
 WITH stream AS (
     SELECT game_pk, pitcher_id, sum(pitches) AS pitches
@@ -12,7 +12,7 @@ WITH stream AS (
 gold AS (
     SELECT game_pk, pitcher AS pitcher_id, count(*) AS pitches
     FROM gold.fact_pitch
-    WHERE NOT is_automatic_ball AND game_pk IN (SELECT game_pk FROM stream)
+    WHERE NOT is_automatic_pitch AND game_pk IN (SELECT game_pk FROM stream)
     GROUP BY game_pk, pitcher
 )
 SELECT

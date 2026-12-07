@@ -26,8 +26,8 @@ sources:
             data_tests: [not_null]
           - name: pitch_number
             data_tests: [not_null]
-          - name: is_automatic_ball
-            description: "Generated from description = 'automatic_ball' (sql/007): a record, not a thrown pitch."
+          - name: is_automatic_pitch
+            description: "Generated: description is automatic_ball or automatic_strike (sql/009). Not a thrown pitch."
             data_tests: [not_null]
       - name: dim_player
         description: Players (names, handedness) from the MLB Stats API.
