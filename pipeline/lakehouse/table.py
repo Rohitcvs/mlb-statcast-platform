@@ -3,12 +3,16 @@
 Iceberg concepts used here (docs/iceberg.md explains each one):
 - **Schema with field IDs.** Every column has a permanent numeric id. Data files store the id, so renaming a
   column or adding one is a metadata change: no data file is rewritten.
-- **Hidden partitioning.** The spec says "partition by day(game_date)". Writers derive the partition value from
+- **Hidden partitioning.** The spec says "partition by month(game_date)". Writers derive the partition value from
   game_date; readers just filter on game_date and Iceberg prunes files. Nobody adds or queries a separate
   partition column, so the spec can change later without breaking queries.
 - **Overwrite by filter.** A day's load replaces exactly that day's rows in one atomic catalog commit: rerunning a
-  day is idempotent, like the Gold upsert. A first load is one `append` snapshot; a rerun is two (`delete` of the
-  old file, then `append`), committed together, so readers never see the day missing.
+  day is idempotent, like the Gold upsert. Within the month's partition, the overwrite deletes the files holding
+  only that day, rewrites files that also hold other days without it (copy-on-write), then appends the new rows,
+  all committed together, so readers never see the day missing.
+
+Monthly, not daily, partitions: a day is ~3,900 pitches (~210 KB of Parquet), far below Iceberg's 512 MB target
+file size; a month is ~5 MB and still prunes date filters (docs/iceberg.md, partition evolution).
 """
 
 from datetime import date
@@ -18,7 +22,7 @@ from pyiceberg.expressions import EqualTo
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.table.sorting import SortField, SortOrder
-from pyiceberg.transforms import DayTransform, IdentityTransform
+from pyiceberg.transforms import IdentityTransform, MonthTransform
 from pyiceberg.types import (
     DateType,
     DoubleType,
@@ -98,14 +102,14 @@ def pitch_schema() -> Schema:
     return Schema(*fields, identifier_field_ids=[ids[k] for k in KEY])
 
 
-def day_spec(schema: Schema) -> PartitionSpec:
-    """Hidden partitioning: one partition per day of game_date (partition field 'game_date_day')."""
+def month_spec(schema: Schema) -> PartitionSpec:
+    """Hidden partitioning: one partition per month of game_date (partition field 'game_date_month')."""
     return PartitionSpec(
         PartitionField(
             source_id=schema.find_field("game_date").field_id,
             field_id=1000,
-            transform=DayTransform(),
-            name="game_date_day",
+            transform=MonthTransform(),
+            name="game_date_month",
         )
     )
 
@@ -122,7 +126,7 @@ def create_table(catalog, identifier: str, location: str | None = None):
     return catalog.create_table_if_not_exists(
         identifier,
         schema=schema,
-        partition_spec=day_spec(schema),
+        partition_spec=month_spec(schema),
         sort_order=pitch_sort_order(schema),
         location=location,
         properties={
@@ -156,3 +160,17 @@ def write_day(table, day: date, silver_day, branch: str = "main", properties: di
     data = to_arrow(silver_day, table.schema())
     props = {"pipeline.game-date": day.isoformat(), **(properties or {})}
     table.overwrite(data, overwrite_filter=EqualTo("game_date", day), snapshot_properties=props, branch=branch)
+
+
+def read_day(table, day: date):
+    """One game_date from main as a pandas frame shaped like a Silver Parquet day (None if the day is empty).
+
+    Integer columns come back as nullable Int64, not float64: a column with nulls would otherwise turn 3 into
+    3.0, which PostgreSQL's bigint COPY rejects.
+    """
+    import pandas as pd
+
+    arrow = table.scan(row_filter=EqualTo("game_date", day.isoformat())).to_arrow()
+    if arrow.num_rows == 0:
+        return None
+    return arrow.to_pandas(types_mapper={pa.int64(): pd.Int64Dtype()}.get)

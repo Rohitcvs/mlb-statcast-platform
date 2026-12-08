@@ -1,7 +1,12 @@
-"""Load: Silver Parquet -> Gold star schema in PostgreSQL (idempotent upserts).
+"""Load: Silver -> Gold star schema in PostgreSQL (idempotent upserts).
 
     python -m pipeline.load.load_postgres                                        # dates from the last transform run
     python -m pipeline.load.load_postgres --start-date 2026-03-25 --end-date 2026-03-31
+    python -m pipeline.load.load_postgres --source silver ...                    # read the staging Parquet instead
+
+Since Phase 6 the Silver of record is the Iceberg table silver.pitches: Gold is loaded from its main branch,
+which only holds days that passed write-audit-publish. The transform's Parquet files are the staging input
+to that publish step.
 
 Per game date, in one transaction:
     1. COPY the day's Silver rows into a temporary staging table (fast bulk path)
@@ -274,9 +279,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--start-date", type=parse_date)
     parser.add_argument("--end-date", type=parse_date)
+    parser.add_argument(
+        "--source",
+        choices=("iceberg", "silver"),
+        default="iceberg",
+        help="iceberg: main of the Silver table of record (default); silver: the transform's staging Parquet",
+    )
     args = parser.parse_args()
 
     client = storage.s3_client()
+    if args.source == "iceberg":
+        from pipeline.lakehouse.catalog import pitches_table
+        from pipeline.lakehouse.table import read_day
+
+        table = pitches_table()
+        read = lambda day: read_day(table, day)  # noqa: E731
+    else:
+        read = lambda day: read_silver_day(client, day)  # noqa: E731
     days = dates_to_load(client, args.start_date, args.end_date)
     schedule = []
     for season in sorted({d.year for d in days}):
@@ -292,7 +311,7 @@ def main() -> None:
     with psycopg.connect(config.postgres_conninfo(), autocommit=True) as conn:
         migrate(conn)
         for day in days:
-            day_df = read_silver_day(client, day)
+            day_df = read(day)
             if day_df is None:
                 continue
             player_ids = {int(p) for p in pd.concat([day_df["pitcher"], day_df["batter"]]).unique()}

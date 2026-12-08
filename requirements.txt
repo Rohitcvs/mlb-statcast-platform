@@ -6,3 +6,6 @@ pyarrow==26.0.1
 psycopg[binary]==3.3.9
 PyYAML==6.0.4
 requests==2.34.2
+# Iceberg: the Silver of record is an Iceberg table (write-audit-publish, and Gold loads from its main branch).
+pyiceberg[pyarrow,pyiceberg-core]==0.12.0
+pyiceberg-core==0.10.1

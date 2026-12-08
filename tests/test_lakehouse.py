@@ -64,10 +64,10 @@ def test_the_table_schema_has_exactly_silvers_columns():
     assert lh.pitch_schema().identifier_field_names() == set(lh.KEY)
 
 
-def test_partitioning_is_hidden_a_day_transform_of_game_date(table):
+def test_partitioning_is_hidden_a_month_transform_of_game_date(table):
     (field,) = table.spec().fields
-    assert (str(field.transform), field.name) == ("day", "game_date_day")
-    assert "game_date_day" not in table.schema().column_names  # no partition column for queries to know about
+    assert (str(field.transform), field.name) == ("month", "game_date_month")
+    assert "game_date_month" not in table.schema().column_names  # no partition column for queries to know about
 
 
 def test_a_silver_column_the_table_lacks_is_refused():
@@ -92,12 +92,24 @@ def test_rewriting_a_day_replaces_it_and_leaves_other_days_alone(table):
     assert table.current_snapshot().summary["pipeline.game-date"] == DAY1.isoformat()
 
 
-def test_each_day_is_its_own_partition_so_a_date_filter_reads_one_file(table):
+def test_a_date_filter_prunes_to_the_month_partition(table):
+    may = date(2026, 5, 1)
     lh.write_day(table, DAY1, silver_day(DAY1, 823001))
-    lh.write_day(table, DAY2, silver_day(DAY2, 823002))
+    lh.write_day(table, may, silver_day(may, 823100))
     all_files = list(table.scan().plan_files())
-    one_day = list(table.scan(row_filter=f"game_date = '{DAY2.isoformat()}'").plan_files())
-    assert (len(all_files), len(one_day)) == (2, 1)
+    in_may = list(table.scan(row_filter=f"game_date = '{may.isoformat()}'").plan_files())
+    assert (len(all_files), len(in_may)) == (2, 1)
+
+
+def test_rewriting_a_day_inside_a_compacted_month_file_keeps_the_other_days(table):
+    # After compaction one file holds many days: replacing one day rewrites that file without it (copy-on-write).
+    both = pd.concat([silver_day(DAY1, 823001, pitches=3), silver_day(DAY2, 823002, pitches=2)], ignore_index=True)
+    table.append(lh.to_arrow(both, table.schema()))
+    assert len(list(table.scan().plan_files())) == 1
+
+    lh.write_day(table, DAY1, silver_day(DAY1, 823001, pitches=1))
+
+    assert rows(table).groupby("game_date").size().to_dict() == {DAY1: 1, DAY2: 2}
 
 
 def test_time_travel_reads_the_table_as_of_an_earlier_snapshot(table):
@@ -208,3 +220,67 @@ def test_reconciliation_counts_from_pyiceberg(table):
     lh.write_day(table, date(2025, 9, 1), silver_day(date(2025, 9, 1), 776001, pitches=2))
     assert reconcile.iceberg_counts_pyiceberg(table, 2026) == {823001: 3}
     assert reconcile.iceberg_counts_pyiceberg(table, 2025) == {776001: 2}
+
+
+# ------------------------------------------------------------------ run_wap outcomes (the DAG's silver.publish)
+
+
+def bootstrapped(table):
+    """main needs a first snapshot to branch from (load_iceberg's bootstrap load); another month here."""
+    lh.write_day(table, date(2026, 3, 30), silver_day(date(2026, 3, 30), 822999))
+    return table
+
+
+def test_run_wap_on_an_empty_table_asks_for_the_bootstrap_load(table):
+    with pytest.raises(RuntimeError, match="bootstrap"):
+        wap.run_wap(table, DAY1, DAY1, "audit-a", [game(823001, DAY1)], {DAY1: silver_day(DAY1, 823001)})
+
+
+def test_run_wap_publishes_then_a_rerun_of_the_same_day_is_unchanged(table):
+    bootstrapped(table)
+    staged = {DAY1: silver_day(DAY1, 823001)}
+    assert wap.run_wap(table, DAY1, DAY1, "audit-a", [game(823001, DAY1)], staged) == "published"
+    table.refresh()
+    snapshot = table.current_snapshot().snapshot_id
+
+    # The same rows again (a retry, a backfill run twice): nothing is written, main keeps its snapshot.
+    again = {DAY1: silver_day(DAY1, 823001)}
+    assert wap.run_wap(table, DAY1, DAY1, "audit-b", [game(823001, DAY1)], again) == "unchanged"
+    table.refresh()
+    assert table.current_snapshot().snapshot_id == snapshot
+    assert "audit-b" not in table.metadata.refs
+
+
+def test_run_wap_with_changed_rows_publishes_a_new_snapshot(table):
+    bootstrapped(table)
+    wap.run_wap(table, DAY1, DAY1, "audit-a", [game(823001, DAY1)], {DAY1: silver_day(DAY1, 823001)})
+    table.refresh()
+    before = table.current_snapshot().snapshot_id
+    corrected = {DAY1: silver_day(DAY1, 823001, pitches=4)}
+    assert wap.run_wap(table, DAY1, DAY1, "audit-b", [game(823001, DAY1)], corrected) == "published"
+    table.refresh()
+    assert table.current_snapshot().snapshot_id != before
+    assert len(rows(table, row_filter=f"game_date = '{DAY1}'")) == 4
+
+
+def test_run_wap_keeps_a_truncated_game_off_main(table):
+    bootstrapped(table)
+    wap.run_wap(table, DAY1, DAY1, "audit-a", [game(823001, DAY1)], {DAY1: silver_day(DAY1, 823001)})
+    table.refresh()
+    before = table.current_snapshot().snapshot_id
+    bad = {DAY2: wap.truncate_game(silver_day(DAY2, 823002, pitches=4))}
+    assert len(bad[DAY2]) == 2
+    # The schedule also lists a game the day doesn't have at all: the audit fails, main stays where it was.
+    outcome = wap.run_wap(table, DAY2, DAY2, "audit-b", [game(823002, DAY2), game(823003, DAY2)], bad)
+    assert outcome == "failed"
+    table.refresh()
+    assert table.current_snapshot().snapshot_id == before
+    assert "audit-b" in table.metadata.refs
+
+
+def test_read_day_returns_silver_dtypes_and_none_for_an_empty_day(table):
+    lh.write_day(table, DAY1, silver_day(DAY1, 823001))
+    day = lh.read_day(table, DAY1)
+    assert len(day) == 3
+    assert str(day["game_pk"].dtype) == "Int64"  # nullable integers, never float64 (bigint COPY would reject 3.0)
+    assert lh.read_day(table, DAY2) is None
