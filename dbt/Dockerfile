@@ -15,8 +15,13 @@ WORKDIR /app
 COPY pipeline pipeline
 COPY sql sql
 
-# The dbt project itself is mounted at runtime (docker-compose.yml), so edits don't need a rebuild
-# and target/ (compiled SQL, docs, run results) lands in the repo's dbt/target/ folder.
+# The dbt project is baked in, so the image runs on its own (Airflow's DockerOperator starts it without
+# mounts). docker-compose.yml still mounts ./dbt over it, so local edits don't need a rebuild and target/
+# (compiled SQL, docs, run results) lands in the repo's dbt/target/ folder.
 WORKDIR /usr/app/dbt
+COPY dbt/dbt_project.yml dbt/profiles.yml ./
+COPY dbt/macros macros
+COPY dbt/models models
+COPY dbt/tests tests
 ENTRYPOINT ["dbt"]
 CMD ["build"]

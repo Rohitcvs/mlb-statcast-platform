@@ -1,3 +1,5 @@
 # dbt Core plus the PostgreSQL adapter, pinned like every other dependency in this repo.
 dbt-core==1.12.8
 dbt-postgres==1.11.0
+# dbt-ol: runs dbt and sends an OpenLineage event per model to Marquez (the Airflow DAG's dbt_build task).
+openlineage-dbt==1.55.0

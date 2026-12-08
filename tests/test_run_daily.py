@@ -39,7 +39,7 @@ def run(tmp_path: Path, fail_on: str = "", *args: str) -> tuple[int, list[str]]:
 
 def test_all_steps_succeed(tmp_path):
     code, calls = run(tmp_path)
-    assert calls == ["extract", "transform", "load", "dbt build", "dq all"]
+    assert calls == ["extract", "transform", "wap", "load", "dbt build", "dq all"]
     assert code == 0
 
 
@@ -55,6 +55,12 @@ def test_a_failed_step_skips_the_rest_but_dq_still_runs(tmp_path):
     assert code == 1
 
 
+def test_a_failed_audit_keeps_gold_unloaded_and_runs_the_gate(tmp_path):
+    code, calls = run(tmp_path, "wap")
+    assert calls == ["extract", "transform", "wap", "dq all"]
+    assert code == 1
+
+
 def test_failed_extract_still_runs_the_gate(tmp_path):
     code, calls = run(tmp_path, "extract")
     assert calls == ["extract", "dq all"]
@@ -63,5 +69,5 @@ def test_failed_extract_still_runs_the_gate(tmp_path):
 
 def test_an_error_found_by_dq_fails_the_run(tmp_path):
     code, calls = run(tmp_path, "dq")
-    assert calls == ["extract", "transform", "load", "dbt build", "dq all"]
+    assert calls == ["extract", "transform", "wap", "load", "dbt build", "dq all"]
     assert code == 1

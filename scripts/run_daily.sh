@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# The daily pipeline run: extract -> transform -> load -> dbt build, then ALWAYS the data-quality gate.
+# The LOCAL FALLBACK for the daily run. The primary path is the Airflow DAG statcast_daily (docs/orchestration.md),
+# which adds scheduling, per-day data intervals, retries, backfills, alerts, run metrics and lineage. This script is
+# for when Airflow isn't running: the same steps, one after another, with the same "gate always runs" rule.
+#
+#   extract -> transform -> wap (Iceberg Silver: audit branch, checks, publish) -> load (Gold from Iceberg main)
+#   -> dbt build, then ALWAYS the data-quality gate.
 #
 #   scripts/run_daily.sh                                   # incremental: extract uses the watermark
 #   scripts/run_daily.sh --start-date 2026-06-01 --end-date 2026-06-03    # arguments go to extract
@@ -15,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE_RUN=(docker compose run --rm -T)
-STEPS=(extract transform load "dbt build")
+STEPS=(extract transform wap load "dbt build")
 
 declare -A status
 failed_step=""
