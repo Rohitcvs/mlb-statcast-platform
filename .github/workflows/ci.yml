@@ -100,6 +100,9 @@ jobs:
       - name: dbt build (models with enforced contracts + data tests; warnings allowed, errors fail the job)
         working-directory: dbt
         run: dbt build
+      - name: dbt parse (the project and its OpenLineage wrapper's dependencies resolve)
+        working-directory: dbt
+        run: dbt parse
       - name: Record the dbt results in dq.check_results
         run: python -m pipeline.quality.run_checks dbt-results --dbt-target dbt/target
       - name: dbt source freshness (the fixture was just loaded, so it must pass)
@@ -109,13 +112,38 @@ jobs:
         working-directory: dbt
         run: dbt docs generate
 
+  airflow:
+    name: Airflow DAG integrity
+    runs-on: ubuntu-latest
+    # Parses the DAGs with the same Airflow and providers as the pinned image, without a scheduler, database or
+    # Docker: every DAG imports, no cycles, and the tasks, trigger rules and retries the pipeline relies on.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install Airflow 3.4.0 with its constraints (the image's provider versions)
+        run: >-
+          pip install "apache-airflow==3.4.0" "apache-airflow-providers-docker==4.6.1"
+          "apache-airflow-providers-openlineage==2.21.0" "apache-airflow-providers-postgres==7.1.1"
+          "apache-airflow-providers-standard==1.21.0" pytest
+          --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+      - name: DAG tests (tests/conftest.py needs the pipeline's packages, not installed here)
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+        run: pytest -v --noconftest -p no:cacheprovider tests/test_dags.py
+
   docker:
     name: Build images and validate Compose
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Validate docker-compose.yml (all profiles)
-        run: docker compose --profile jobs --profile streaming --profile lakehouse config --quiet
+        run: >-
+          docker compose --profile jobs --profile streaming --profile lakehouse --profile orchestration
+          --profile observability config --quiet
+      - name: Validate the Grafana dashboard JSON
+        run: python -m json.tool observability/grafana/dashboards/pipeline.json > /dev/null
       - name: Build job and dbt images
         run: docker compose --profile jobs build extract dbt
       - name: Build the Spark streaming image (resolves the Kafka connector and JDBC driver at build time)
