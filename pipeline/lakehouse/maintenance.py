@@ -116,7 +116,9 @@ def expire(spark, now: datetime) -> dict:
 def orphans(spark, now: datetime) -> dict:
     rows = spark.sql(
         f"CALL lakehouse.system.remove_orphan_files(table => '{T}', "
-        f"older_than => TIMESTAMP '{ts(now - timedelta(days=ORPHAN_RETENTION_DAYS))}')"
+        f"older_than => TIMESTAMP '{ts(now - timedelta(days=ORPHAN_RETENTION_DAYS))}', "
+        # list through the table's FileIO (S3FileIO), not Hadoop: the image has no Hadoop s3:// filesystem
+        "prefix_listing => true)"
     ).collect()
     return {"orphans_deleted": len(rows)}
 
