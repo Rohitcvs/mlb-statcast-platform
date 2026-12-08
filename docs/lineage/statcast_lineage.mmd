@@ -1,0 +1,110 @@
+flowchart LR
+    n0[("pg: dq.check_results")]
+    n1[("pg: gold.dim_game")]
+    n2[("pg: gold.dim_player")]
+    n3[("pg: gold.fact_pitch")]
+    n4[("pg: intermediate.int_batted_balls")]
+    n5[("pg: intermediate.int_pitches")]
+    n6[("pg: intermediate.int_plate_appearances")]
+    n7[("pg: intermediate.int_woba_weights")]
+    n8[("pg: marts.mart_hitter_season")]
+    n9[("pg: marts.mart_league_season")]
+    n10[("pg: marts.mart_pitch_arsenal")]
+    n11[("pg: marts.mart_pitcher_season")]
+    n12[("pg: marts.mart_team_season")]
+    n13[("pg: ops.pipeline_runs")]
+    n14[("pg: staging.stg_games")]
+    n15[("pg: staging.stg_pitches")]
+    n16[("pg: staging.stg_players")]
+    n17[("s3 bronze: schedule")]
+    n18[("s3 bronze: statcast")]
+    n19[("s3 lakehouse: silver/pitches")]
+    n20[("s3 silver: statcast")]
+    n21["dbt: int_batted_balls"]
+    n22["dbt: int_pitches"]
+    n23["dbt: int_plate_appearances"]
+    n24["dbt: int_woba_weights"]
+    n25["dbt: mart_hitter_season"]
+    n26["dbt: mart_league_season"]
+    n27["dbt: mart_pitch_arsenal"]
+    n28["dbt: mart_pitcher_season"]
+    n29["dbt: mart_team_season"]
+    n30["dbt: stg_games"]
+    n31["dbt: stg_pitches"]
+    n32["dbt: stg_players"]
+    n33["lakehouse_maintenance.iceberg.compact"]
+    n34["lakehouse_maintenance.iceberg.expire_snapshots"]
+    n35["lakehouse_maintenance.iceberg.remove_orphans"]
+    n36["lakehouse_maintenance.iceberg.tag_seasons"]
+    n37["airflow: bronze.extract"]
+    n38["airflow: gold.load"]
+    n39["airflow: quality_gate"]
+    n40["airflow: record_metrics"]
+    n41["airflow: silver.publish"]
+    n42["airflow: silver.transform"]
+    n0 --> n40
+    n1 --> n30
+    n1 --> n39
+    n2 --> n32
+    n3 --> n31
+    n3 --> n39
+    n3 --> n40
+    n4 --> n25
+    n4 --> n26
+    n4 --> n28
+    n5 --> n21
+    n5 --> n23
+    n5 --> n26
+    n5 --> n27
+    n5 --> n28
+    n5 --> n29
+    n6 --> n25
+    n6 --> n26
+    n6 --> n28
+    n6 --> n29
+    n7 --> n23
+    n9 --> n28
+    n9 --> n29
+    n14 --> n22
+    n15 --> n22
+    n15 --> n24
+    n16 --> n25
+    n16 --> n27
+    n16 --> n28
+    n17 --> n38
+    n17 --> n39
+    n17 --> n41
+    n18 --> n42
+    n19 --> n33
+    n19 --> n34
+    n19 --> n35
+    n19 --> n36
+    n19 --> n38
+    n19 --> n40
+    n20 --> n41
+    n21 --> n4
+    n22 --> n5
+    n23 --> n6
+    n24 --> n7
+    n25 --> n8
+    n26 --> n9
+    n27 --> n10
+    n28 --> n11
+    n29 --> n12
+    n30 --> n14
+    n31 --> n15
+    n32 --> n16
+    n33 --> n19
+    n34 --> n19
+    n35 --> n19
+    n36 --> n19
+    n37 --> n17
+    n37 --> n18
+    n38 --> n1
+    n38 --> n2
+    n38 --> n3
+    n39 --> n0
+    n40 --> n13
+    n41 --> n19
+    n42 --> n0
+    n42 --> n20

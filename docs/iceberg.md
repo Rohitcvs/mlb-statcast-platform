@@ -1,6 +1,8 @@
 # Lakehouse: Apache Iceberg
 
-Silver pitches also live in an Apache Iceberg table, `silver.pitches`, on the same RustFS object store. Spark,
+Silver pitches live in an Apache Iceberg table, `silver.pitches`, on the same RustFS object store. Since
+Phase 6 it is the **Silver of record**: the daily Airflow run publishes each day into it through
+write-audit-publish, and Gold is loaded from its main branch ([orchestration.md](orchestration.md)). Spark,
 DuckDB and PyIceberg all read and write it through one catalog. This page explains the concepts as the project
 uses them, then shows each feature on the real table with the numbers from the run.
 
@@ -9,6 +11,8 @@ uses them, then shows each feature on the real table with the numbers from the r
 - [Reconciliation with Gold](#reconciliation-with-gold)
 - [Demonstrations](#demonstrations)
 - [Write-audit-publish vs the current gate](#write-audit-publish-vs-the-current-gate)
+- [Maintenance policy](#maintenance-policy)
+- [Catalog: local now, production later](#catalog-local-now-production-later)
 - [Memory](#memory)
 - [Run it](#run-it)
 - [Tests](#tests)
@@ -135,7 +139,7 @@ for example from a crashed writer.
 |---|---|
 | `iceberg-rest` (Compose, profile `lakehouse`) | The Apache Iceberg REST catalog, `apache/iceberg-rest-fixture:1.10.1` pinned by digest. The catalog is SQLite on the `iceberg_catalog` volume; data and metadata go to `s3://lakehouse/` on RustFS. 512 MB limit, JVM heap 256 MB. |
 | `lakehouse` image (`pipeline/lakehouse/Dockerfile`) | Python 3.12 with PyIceberg 0.12, DuckDB 2.0 (iceberg/httpfs/avro extensions preinstalled) and PySpark 4.1.4. The Iceberg 1.12 Spark runtime and AWS bundle are resolved at build time. 2 GB limit, Spark driver 1 GB. |
-| [table.py](../pipeline/lakehouse/table.py) | The table definition: Silver's 55 columns with explicit field ids. `game_pk, game_date, at_bat_number, pitch_number` are required, and the natural key is the identifier fields. Spec `day(game_date)`, a sort order, zstd Parquet. Also the per-day write. |
+| [table.py](../pipeline/lakehouse/table.py) | The table definition: Silver's 55 columns with explicit field ids. `game_pk, game_date, at_bat_number, pitch_number` are required, and the natural key is the identifier fields. Spec `months(game_date)` (new tables; the demos moved the live table from days to months), a sort order, zstd Parquet. Also the per-day write and read. |
 | [load_iceberg.py](../pipeline/lakehouse/load_iceberg.py) | Silver days → the table, one commit per day: `overwrite(..., overwrite_filter = game_date = d)`, so a rerun replaces the day. `--branch`, `--tag`. |
 | [wap.py](../pipeline/lakehouse/wap.py) | Write-audit-publish for a date range (below). |
 | [reconcile.py](../pipeline/lakehouse/reconcile.py) | Pitches per game in Iceberg (DuckDB or PyIceberg) vs `gold.fact_pitch`, per season. |
@@ -156,8 +160,9 @@ authentication, a single node, SQLite. The production alternatives are Apache Po
 auth, multi-tenancy and credential vending, at the cost of a bootstrap step and a warehouse setup. The engines
 only speak the REST protocol, so switching later changes configuration, not code.
 
-The table is a *copy* of Silver: the Parquet Silver layer and the Postgres load are unchanged, and
-`scripts/run_daily.sh` doesn't run the Iceberg load yet (see [Limitations](#limitations-and-choices)).
+In Phase 5 the table was a copy of Silver. Phase 6 made it the Silver of record: `transform` still writes
+Parquet, but only as staging for write-audit-publish, and `load_postgres --source iceberg` (the default) reads
+main. Both the Airflow DAG and `scripts/run_daily.sh` run `wap` between transform and load.
 
 ## Reconciliation with Gold
 
@@ -374,6 +379,38 @@ The batch pipeline ([data-quality.md](data-quality.md#the-daily-runner-the-gate-
   Postgres equivalent is a staging table that is checked and then swapped in one transaction.
   `stage_pitch` in `load_day` is halfway there: it stages, but checks only the key.
 
+## Maintenance policy
+
+Decided after Phase 5, applied by the weekly `lakehouse_maintenance` DAG
+([pipeline/lakehouse/maintenance.py](../pipeline/lakehouse/maintenance.py)):
+
+| Decision | Policy | Why |
+|---|---|---|
+| Partitioning | **monthly**, `months(game_date)` (spec 1) | a season is 7 partitions of ~100k rows (a few MB each) instead of 184 tiny daily files; a day filter still prunes to one month, and day rewrites are copy-on-write inside the month file |
+| Compaction | **one month partition at a time**, `rewrite_data_files(where => <month>, min-input-files 2)`, then `rewrite_manifests` | only months with more than one file (each daily load adds one) are rewritten, and Spark holds one month in memory, not the table |
+| Season tags | **`season-YYYY` once a season's last game date has passed and main passes the full-season completeness audit**; no max-ref-age, kept indefinitely | a tag certifies a complete season and pins its files for reproducible reads (`VERSION AS OF 'season-2026'`); a finished season that fails the audit fails the task instead of being tagged |
+| Snapshot expiry | **7 days** (`expire_snapshots older_than now-7d, retain_last 1`); tagged snapshots are never expired | a week of time travel and rollback for ordinary commits |
+| Failed audit branches | `audit-*` branches older than **7 days** are dropped before expiry | kept for inspection, then released so they stop pinning files |
+| Orphan files | **3 days** (`remove_orphan_files older_than now-3d, prefix_listing => true`: lists through S3FileIO, since the image has no Hadoop `s3://` filesystem) | never sooner: a writer that is still running has uncommitted files that look exactly like orphans; Iceberg refuses intervals under 24 h |
+
+Order: compact → tag → expire → orphans. Tagging after compaction pins the compacted files. Expiring before
+the orphan sweep makes the files expiry deletes known deletions rather than orphans.
+
+## Catalog: local now, production later
+
+Locally the project keeps the **reference REST catalog** (`apache/iceberg-rest-fixture`): one container, SQLite
+on a volume, no authentication. Every engine here speaks only the REST catalog protocol, so moving to a
+production catalog changes connection settings, not code:
+
+| Option | What it adds | When |
+|---|---|---|
+| **Apache Polaris** | auth (OAuth2 client credentials), role-based access per catalog/namespace/table, credential vending (short-lived S3 credentials per table), multiple catalogs | a shared platform with several teams or engines |
+| **Lakekeeper** | the same REST protocol in a single Rust binary: auth (OIDC), fine-grained authorization, credential vending, a Postgres backend | a lighter self-hosted production catalog |
+| **AWS Glue Data Catalog** | managed catalog, IAM for access, integrates with Athena, EMR, Redshift Spectrum; Glue exposes an Iceberg REST endpoint | **Phase 7 (Cloud)**: data in S3, catalog in Glue, no catalog server to run |
+
+The catalog choice also moves credentials out of the engines. Today every container gets the RustFS keys.
+Polaris, Lakekeeper and Glue hand each engine scoped, short-lived credentials for the tables it may access.
+
 ## Memory
 
 Peaks from `docker stats` sampled every 1–3 s:
@@ -386,6 +423,10 @@ Peaks from `docker stats` sampled every 1–3 s:
 | `lakehouse`, `demo maintenance` | 2 GB | 1.94 GiB | full compaction of 368 files plus deleting ~750 objects |
 | `lakehouse`, a second full compaction | 2 GB | 1.60 GiB | 18 → 14 files |
 | `rustfs` | — | 252 MiB | during the loads |
+
+**Scheduled maintenance (Phase 6), per month:** the first real `lakehouse_maintenance` run compacted 2026-09
+(8 files → 1) at a **1,190 MiB** peak, against 1.94 GiB for the whole-table rewrite below; with nothing to
+compact, the Spark step's baseline is 830 MiB. See [orchestration.md](orchestration.md#verification-real-runs-2026-12-0708).
 
 Spark's maintenance run came closest to its limit (the driver heap is 1 GB; the rest is JVM overhead, Python
 and Arrow). It finished without being OOM-killed. A bigger table would compact per partition
@@ -431,9 +472,15 @@ produced this page. CI also builds the `lakehouse` image and validates the Compo
 
 ## Limitations and choices
 
-- **Not in the daily run yet.** The Iceberg table is loaded on demand. Making it the Silver of record means
-  `transform` writes it directly (with WAP) and `load` reads it. That is a decision, not a gap in the table.
-- **Test-grade catalog.** No auth, one node, SQLite (see above).
+- **Staging Parquet remains.** `transform` writes Parquet that `wap` then stages into a branch. Writing the
+  branch directly from `transform` would drop one copy; the Parquet staging keeps transform's contract and
+  isolation logic unchanged and lets `run_wap` compare a rerun with main before branching.
+- **First load is a bootstrap.** `run_wap` needs a snapshot on main to branch from; an empty table is loaded
+  once with `load_iceberg` (it says so if you forget).
+- **Test-grade catalog.** No auth, one node, SQLite (see [above](#catalog-local-now-production-later)). SQLite
+  allows one writer: with the server's default pool of two connections, concurrent commits left the file
+  locked (`SQLITE_BUSY`) until a restart, so the catalog runs with `CATALOG_CLIENTS=1`. A Postgres-backed
+  catalog (Lakekeeper, Polaris) doesn't have this limit.
 - **Two deleters of old metadata.json.** Both the REST server and PyIceberg apply
   `write.metadata.delete-after-commit`. The server deletes first, and PyIceberg logs a harmless "Failed to
   delete metadata file" warning.

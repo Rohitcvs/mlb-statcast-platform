@@ -1,0 +1,317 @@
+{
+ "source": "http://localhost:5000/api/v1/lineage?nodeId=dataset:s3://bronze:statcast&depth=40",
+ "note": "Marquez /api/v1/lineage from dataset s3://bronze:statcast; dbt test jobs omitted",
+ "datasets": [
+  "dataset:postgres://postgres:5432:statcast.dq.check_results",
+  "dataset:postgres://postgres:5432:statcast.gold.dim_game",
+  "dataset:postgres://postgres:5432:statcast.gold.dim_player",
+  "dataset:postgres://postgres:5432:statcast.gold.fact_pitch",
+  "dataset:postgres://postgres:5432:statcast.intermediate.int_batted_balls",
+  "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+  "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances",
+  "dataset:postgres://postgres:5432:statcast.intermediate.int_woba_weights",
+  "dataset:postgres://postgres:5432:statcast.marts.mart_hitter_season",
+  "dataset:postgres://postgres:5432:statcast.marts.mart_league_season",
+  "dataset:postgres://postgres:5432:statcast.marts.mart_pitch_arsenal",
+  "dataset:postgres://postgres:5432:statcast.marts.mart_pitcher_season",
+  "dataset:postgres://postgres:5432:statcast.marts.mart_team_season",
+  "dataset:postgres://postgres:5432:statcast.ops.pipeline_runs",
+  "dataset:postgres://postgres:5432:statcast.staging.stg_games",
+  "dataset:postgres://postgres:5432:statcast.staging.stg_pitches",
+  "dataset:postgres://postgres:5432:statcast.staging.stg_players",
+  "dataset:s3://bronze:schedule",
+  "dataset:s3://bronze:statcast",
+  "dataset:s3://lakehouse:silver/pitches",
+  "dataset:s3://silver:statcast"
+ ],
+ "jobs": [
+  "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_batted_balls.build.run",
+  "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_pitches.build.run",
+  "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_plate_appearances.build.run",
+  "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_woba_weights.build.run",
+  "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_hitter_season.build.run",
+  "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_league_season.build.run",
+  "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitch_arsenal.build.run",
+  "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run",
+  "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_team_season.build.run",
+  "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_games.build.run",
+  "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_pitches.build.run",
+  "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_players.build.run",
+  "job:statcast:lakehouse_maintenance.iceberg.compact",
+  "job:statcast:lakehouse_maintenance.iceberg.expire_snapshots",
+  "job:statcast:lakehouse_maintenance.iceberg.remove_orphans",
+  "job:statcast:lakehouse_maintenance.iceberg.tag_seasons",
+  "job:statcast:statcast_daily.bronze.extract",
+  "job:statcast:statcast_daily.gold.load",
+  "job:statcast:statcast_daily.quality_gate",
+  "job:statcast:statcast_daily.record_metrics",
+  "job:statcast:statcast_daily.silver.publish",
+  "job:statcast:statcast_daily.silver.transform"
+ ],
+ "edges": [
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.dq.check_results",
+   "to": "job:statcast:statcast_daily.record_metrics"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.dim_game",
+   "to": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_games.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.dim_game",
+   "to": "job:statcast:statcast_daily.quality_gate"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.dim_player",
+   "to": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_players.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.fact_pitch",
+   "to": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_pitches.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.fact_pitch",
+   "to": "job:statcast:statcast_daily.quality_gate"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.gold.fact_pitch",
+   "to": "job:statcast:statcast_daily.record_metrics"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_batted_balls",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_hitter_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_batted_balls",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_league_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_batted_balls",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_batted_balls.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_plate_appearances.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_league_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitch_arsenal.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_team_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_hitter_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_league_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_team_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.intermediate.int_woba_weights",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_plate_appearances.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.marts.mart_league_season",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.marts.mart_league_season",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_team_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_games",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_pitches.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_pitches.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_pitches",
+   "to": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_woba_weights.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_players",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_hitter_season.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_players",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitch_arsenal.build.run"
+  },
+  {
+   "from": "dataset:postgres://postgres:5432:statcast.staging.stg_players",
+   "to": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run"
+  },
+  {
+   "from": "dataset:s3://bronze:schedule",
+   "to": "job:statcast:statcast_daily.gold.load"
+  },
+  {
+   "from": "dataset:s3://bronze:schedule",
+   "to": "job:statcast:statcast_daily.quality_gate"
+  },
+  {
+   "from": "dataset:s3://bronze:schedule",
+   "to": "job:statcast:statcast_daily.silver.publish"
+  },
+  {
+   "from": "dataset:s3://bronze:statcast",
+   "to": "job:statcast:statcast_daily.silver.transform"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:lakehouse_maintenance.iceberg.compact"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:lakehouse_maintenance.iceberg.expire_snapshots"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:lakehouse_maintenance.iceberg.remove_orphans"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:lakehouse_maintenance.iceberg.tag_seasons"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:statcast_daily.gold.load"
+  },
+  {
+   "from": "dataset:s3://lakehouse:silver/pitches",
+   "to": "job:statcast:statcast_daily.record_metrics"
+  },
+  {
+   "from": "dataset:s3://silver:statcast",
+   "to": "job:statcast:statcast_daily.silver.publish"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_batted_balls.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.intermediate.int_batted_balls"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_pitches.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.intermediate.int_pitches"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_plate_appearances.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.intermediate.int_plate_appearances"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.intermediate.statcast.int_woba_weights.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.intermediate.int_woba_weights"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_hitter_season.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.marts.mart_hitter_season"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_league_season.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.marts.mart_league_season"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitch_arsenal.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.marts.mart_pitch_arsenal"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_pitcher_season.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.marts.mart_pitcher_season"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.marts.statcast.mart_team_season.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.marts.mart_team_season"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_games.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.staging.stg_games"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_pitches.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.staging.stg_pitches"
+  },
+  {
+   "from": "job:statcast:dbt-run-statcast.statcast.staging.statcast.stg_players.build.run",
+   "to": "dataset:postgres://postgres:5432:statcast.staging.stg_players"
+  },
+  {
+   "from": "job:statcast:lakehouse_maintenance.iceberg.compact",
+   "to": "dataset:s3://lakehouse:silver/pitches"
+  },
+  {
+   "from": "job:statcast:lakehouse_maintenance.iceberg.expire_snapshots",
+   "to": "dataset:s3://lakehouse:silver/pitches"
+  },
+  {
+   "from": "job:statcast:lakehouse_maintenance.iceberg.remove_orphans",
+   "to": "dataset:s3://lakehouse:silver/pitches"
+  },
+  {
+   "from": "job:statcast:lakehouse_maintenance.iceberg.tag_seasons",
+   "to": "dataset:s3://lakehouse:silver/pitches"
+  },
+  {
+   "from": "job:statcast:statcast_daily.bronze.extract",
+   "to": "dataset:s3://bronze:schedule"
+  },
+  {
+   "from": "job:statcast:statcast_daily.bronze.extract",
+   "to": "dataset:s3://bronze:statcast"
+  },
+  {
+   "from": "job:statcast:statcast_daily.gold.load",
+   "to": "dataset:postgres://postgres:5432:statcast.gold.dim_game"
+  },
+  {
+   "from": "job:statcast:statcast_daily.gold.load",
+   "to": "dataset:postgres://postgres:5432:statcast.gold.dim_player"
+  },
+  {
+   "from": "job:statcast:statcast_daily.gold.load",
+   "to": "dataset:postgres://postgres:5432:statcast.gold.fact_pitch"
+  },
+  {
+   "from": "job:statcast:statcast_daily.quality_gate",
+   "to": "dataset:postgres://postgres:5432:statcast.dq.check_results"
+  },
+  {
+   "from": "job:statcast:statcast_daily.record_metrics",
+   "to": "dataset:postgres://postgres:5432:statcast.ops.pipeline_runs"
+  },
+  {
+   "from": "job:statcast:statcast_daily.silver.publish",
+   "to": "dataset:s3://lakehouse:silver/pitches"
+  },
+  {
+   "from": "job:statcast:statcast_daily.silver.transform",
+   "to": "dataset:postgres://postgres:5432:statcast.dq.check_results"
+  },
+  {
+   "from": "job:statcast:statcast_daily.silver.transform",
+   "to": "dataset:s3://silver:statcast"
+  }
+ ]
+}

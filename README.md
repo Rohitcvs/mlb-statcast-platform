@@ -7,9 +7,11 @@ validated player by player against Savant's own leaderboards. A versioned data c
 completeness against the MLB schedule, volume and season-aware freshness checks guard every layer. A broken day
 is isolated while the good days flow, and a final gate marks the run failed. Finished games can also be
 replayed live through Kafka into Spark Structured Streaming, which raises velocity-drop alerts from season
-baselines with exactly-once results across a crash. The Silver pitches also live in an Apache Iceberg table,
-read by Spark, DuckDB and PyIceberg alike, with time travel, schema and partition evolution, and
-write-audit-publish through branches.
+baselines with exactly-once results across a crash. Silver of record is an Apache Iceberg table, read by Spark,
+DuckDB and PyIceberg alike, where each day is published through write-audit-publish on a branch. Airflow runs
+the pipeline one game date per data interval, with retries, backfills, a quality gate and failure alerts; every
+run writes its metrics to PostgreSQL for a Grafana dashboard and a freshness alert, and OpenLineage events from
+Airflow and dbt draw the lineage graph in Marquez.
 
 ## Architecture
 
@@ -19,8 +21,10 @@ flowchart LR
     MLB[MLB Stats API<br/>schedule · people] --> EX
     EX --> B[(Bronze<br/>raw CSV)]
     B --> TR[transform<br/>contract + drift · types<br/>dedupe · row rules]
-    TR --> S[(Silver<br/>Parquet)]
+    TR --> ST[(staging<br/>Parquet)]
     TR --> Q[(quarantine<br/>rows · isolated days)]
+    ST --> WAP[publish<br/>audit branch → main]
+    WAP --> S[(Silver of record<br/>Iceberg main)]
     S --> LD[load<br/>migrations · upserts]
     MLB --> LD
     LD --> G[(Gold<br/>fact_pitch · dim_player · dim_game)]
@@ -32,8 +36,10 @@ flowchart LR
     DQ --> R
 ```
 
-Bronze and Silver live in RustFS (S3 API), partitioned `game_date=YYYY-MM-DD/`. Gold, the marts and the
-data-quality history live in PostgreSQL 17.
+Bronze and the Iceberg table live in RustFS (S3 API). Gold, the marts, the data-quality history and the run
+metrics live in PostgreSQL 17. Airflow schedules the chain above once per game date and runs every step in the
+project's own images; Grafana and Marquez watch it ([orchestration](docs/orchestration.md),
+[observability](docs/observability.md)).
 
 ## Key results
 
@@ -67,6 +73,26 @@ data-quality history live in PostgreSQL 17.
   - Compaction and snapshot expiry took the bucket from 1,220 objects (111 MB) to 38 (64 MB).
 
   [More](docs/iceberg.md)
+- **Orchestration (Airflow):**
+  - A full daily run for 2026-09-21 took about 2.5 min, and Iceberg, Gold and DuckDB's read of Iceberg agree
+    (0 of 2,342 games differ).
+  - A 7-day backfill run twice: the second pass left the Iceberg snapshot id, all row counts and the marts
+    (md5) identical, and restored exactly the pre-deletion 1,429,319 pitches.
+  - An extract failing twice was retried and succeeded.
+  - A game cut in half failed the audit on its branch: main unchanged, Gold untouched, failure recorded and
+    alerted.
+  - Weekly maintenance compacted a month (8 files → 1, 1.19 GiB peak) and tagged `season-2025` and
+    `season-2026` after auditing every game.
+
+  [More](docs/orchestration.md#verification-real-runs-2026-12-0708)
+- **Observability:**
+  - OpenLineage from Airflow and dbt joins into one Marquez graph, Bronze → Iceberg → Gold → marts (21
+    datasets, 22 jobs).
+  - The freshness alert fired on 7 missing game dates and resolved after the backfill and a rerun of the
+    newest interval.
+  - The whole stack idles at 2.9 GiB.
+
+  [More](docs/observability.md#verification-results)
 - **Bugs found by the checks:**
   - A cancelled game counted as played.
   - A float4 `sum()` made the marts depend on row order. Two seasons in Gold now produce byte-identical 2026 marts.
@@ -75,8 +101,9 @@ data-quality history live in PostgreSQL 17.
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
 Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Apache Iceberg 1.12 (REST catalog, PyIceberg, Spark 4.1,
-DuckDB) · Docker Compose · pytest (218 tests) and ruff ·
-GitHub Actions (lint, tests against PostgreSQL, dbt build on a fixture, image build)
+DuckDB) · Apache Airflow 3.4 (LocalExecutor) · OpenLineage + Marquez 0.51 · Grafana 13 · Docker Compose
+(profiles) · pytest and ruff · GitHub Actions (lint, tests against PostgreSQL, Airflow DAG integrity, dbt build
+and parse on a fixture, image build)
 
 ## Quick start
 
@@ -96,7 +123,13 @@ docker compose run --rm transform --start-date 2026-03-25 --end-date 2026-03-31
 docker compose run --rm load      --start-date 2026-03-25 --end-date 2026-03-31
 docker compose run --rm dbt build
 
-# Daily run: extract -> transform -> load -> dbt build, then ALWAYS dq all (the gate). Exit 1 = see dq.latest
+# Daily runs (primary): Airflow on http://localhost:8080 (airflow / airflow); dashboards and lineage
+docker compose --profile orchestration --profile observability up -d
+docker compose exec airflow-scheduler airflow dags unpause statcast_daily
+docker compose exec airflow-scheduler airflow backfill create --dag-id statcast_daily     --from-date 2026-09-21 --to-date 2026-09-27T23:59 --reprocess-behavior completed --max-active-runs 1
+# Grafana http://localhost:3000 (admin / admin) · Marquez http://localhost:3001 · alerts: curl localhost:8099
+
+# Daily run without Airflow (fallback): extract -> transform -> wap -> load -> dbt build, then ALWAYS dq all
 scripts/run_daily.sh
 
 # Look at it
@@ -122,10 +155,13 @@ pipeline/           the Python package, run as `python -m pipeline.<step>.<modul
   load/             versioned migrations, players / games / pitch upserts -> Gold
   quality/          data contract (contracts/statcast_csv.yml), drift, completeness, volume, freshness, dq CLI
   stream/           live feed -> pitch events, Kafka replayer, Spark velocity monitor (+ its Dockerfile)
-  lakehouse/        Iceberg table, Silver loader, write-audit-publish, reconciliation, Spark demos (+ its Dockerfile)
-scripts/            run_daily.sh, validation/ (Savant comparisons, threshold measurement), demos/ (failure and stream demos)
+  lakehouse/        Iceberg table, write-audit-publish, maintenance, reconciliation, Spark demos (+ its Dockerfile)
+  observability/    per-run metrics -> ops.pipeline_runs
+airflow/dags/       statcast_daily, lakehouse_maintenance, statcast_common/ (operator, callbacks, lineage datasets)
+observability/      Grafana provisioning (datasources, dashboard, freshness alert), Marquez config, alert sink
+scripts/            run_daily.sh (fallback), postgres/ (Airflow/Marquez/Grafana databases), validation/, demos/
 dbt/                staging / intermediate / marts, stat macros, data tests, CI fixture
-sql/                migrations 001-009 and analysis queries
+sql/                migrations 001-010 and analysis queries
 tests/              pytest: rules, contract and drift, checks, runner, extraction with fakes, PostgreSQL upserts
 docs/               the details, linked below
 ```
@@ -138,6 +174,8 @@ docs/               the details, linked below
 - [Failure demos](docs/failure-demos.md)
 - [Streaming: Kafka + Spark](docs/streaming.md)
 - [Lakehouse: Apache Iceberg](docs/iceberg.md)
+- [Orchestration: Airflow](docs/orchestration.md)
+- [Observability: metrics, alerts, lineage](docs/observability.md)
 - [Pipeline verification](docs/verification.md)
 - [Known limitations](docs/known-limitations.md)
 
@@ -150,8 +188,10 @@ docs/               the details, linked below
 | **3. Data quality** ✅ | Data contract, schema drift, partition isolation, completeness/volume/freshness, dbt model contracts, check history |
 | **4. Streaming** ✅ | Kafka replay of live pitch events, Spark Structured Streaming velocity windows and alerts, DLQ |
 | **5. Lakehouse** ✅ | Iceberg table of Silver pitches on a REST catalog: three engines, time travel, schema and partition evolution, write-audit-publish branches, compaction and expiry |
-| 6. Cloud | Terraform-managed AWS: S3, RDS / Redshift, scheduled jobs |
-| 7. Dashboard | Pitcher/hitter analytics app on Gold, plus a data-quality dashboard on `dq` |
+| **6. Orchestration** ✅ | Airflow 3.4: one game date per data interval, sensor, retries with backoff, idempotent backfills, WAP into Iceberg as the Silver of record, quality gate, failure callbacks and alerts, weekly Iceberg maintenance |
+| 7. Cloud | Terraform-managed AWS: S3, Glue Data Catalog for Iceberg, RDS / Redshift, managed scheduling |
+| **8. Observability** ✅ | Per-run metrics in PostgreSQL, Grafana dashboard and freshness alert, OpenLineage lineage from Airflow and dbt in Marquez |
+| 9. Dashboard app | Pitcher/hitter analytics app on Gold |
 
 Data: [Baseball Savant](https://baseballsavant.mlb.com/csv-docs) and the [MLB Stats API](https://statsapi.mlb.com).
 Data © MLB Advanced Media. A personal educational project, not affiliated with MLB.
