@@ -1,0 +1,66 @@
+# The freshness alert: fires when ops.freshness says the newest data is older than expected, and resolves
+# (sending a "resolved" notification) once a run catches up. Evaluated every minute by Grafana's alerting.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: statcast-webhook
+    receivers:
+      - uid: statcast-webhook
+        type: webhook
+        settings:
+          url: ${ALERT_WEBHOOK_URL}
+          httpMethod: POST
+
+policies:
+  - orgId: 1
+    receiver: statcast-webhook
+    group_by: ["alertname"]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h
+
+groups:
+  - orgId: 1
+    name: statcast-freshness
+    folder: Statcast
+    interval: 1m
+    rules:
+      - uid: statcast-freshness
+        title: Statcast data is stale
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: statcast-pg
+            model:
+              refId: A
+              editorMode: code
+              format: table
+              rawQuery: true
+              rawSql: SELECT stale_game_dates::float AS stale_game_dates FROM ops.freshness
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK          # no run recorded yet is not "stale"
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: The newest Statcast data is older than the schedule says it should be
+          description: "{{ $values.B }} scheduled game date(s) missing from Silver or Gold; see ops.freshness."
+        labels:
+          team: statcast
+          check: freshness
+        isPaused: false

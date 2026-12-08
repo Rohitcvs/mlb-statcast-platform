@@ -4,7 +4,7 @@ name: mlb-statcast-platform
 # Shared settings for the three batch jobs (they all use the same Python image)
 x-job: &job
   build: .
-  image: mlb-statcast-jobs:0.4.0
+  image: mlb-statcast-jobs:0.6.0
   profiles: ["jobs"]
   environment:
     S3_ENDPOINT: http://rustfs:9000
@@ -16,9 +16,64 @@ x-job: &job
     POSTGRES_USER: ${POSTGRES_USER:-statcast}
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
     MLB_SEASON: ${MLB_SEASON:-2026}
+    ICEBERG_REST_URI: http://iceberg-rest:8181
   depends_on:
     create-buckets:
       condition: service_completed_successfully
+
+# Shared settings for the Airflow services (Phase 6). Tasks get the STATCAST_* values forwarded into their
+# containers (airflow/dags/statcast_common/settings.py); passwords go through DockerOperator's
+# private_environment, so they never show in the UI.
+x-airflow-env: &airflow-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:-airflow}@postgres:5432/airflow
+  AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__PARALLELISM: "4"
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+  AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-development-only-jwt-secret}
+  AIRFLOW__API__WORKERS: "1"
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+  # OpenLineage: every task run sends START/COMPLETE events to Marquez (if Marquez is down, tasks still run).
+  AIRFLOW__OPENLINEAGE__NAMESPACE: statcast
+  AIRFLOW__OPENLINEAGE__TRANSPORT: '{"type": "http", "url": "http://marquez:5000", "endpoint": "api/v1/lineage", "timeout": 5}'
+  AIRFLOW_CONN_STATCAST_DB: postgresql://${POSTGRES_USER:-statcast}:${POSTGRES_PASSWORD:-statcast}@postgres:5432/${POSTGRES_DB:-statcast}
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://alert-sink:8000/alerts}
+  STATCAST_DOCKER_URL: tcp://docker-proxy:2375
+  STATCAST_DOCKER_NETWORK: mlb-statcast-platform_default
+  STATCAST_JOBS_IMAGE: mlb-statcast-jobs:0.6.0
+  STATCAST_LAKEHOUSE_IMAGE: mlb-statcast-lakehouse:0.6.0
+  STATCAST_DBT_IMAGE: mlb-statcast-dbt:0.6.0
+  STATCAST_S3_ENDPOINT: http://rustfs:9000
+  STATCAST_AWS_REGION: us-east-1
+  STATCAST_AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+  STATCAST_AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+  STATCAST_POSTGRES_HOST: postgres
+  STATCAST_POSTGRES_PORT: "5432"
+  STATCAST_POSTGRES_DB: ${POSTGRES_DB:-statcast}
+  STATCAST_POSTGRES_USER: ${POSTGRES_USER:-statcast}
+  STATCAST_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-statcast}
+  STATCAST_ICEBERG_REST_URI: http://iceberg-rest:8181
+  STATCAST_OPENLINEAGE_URL: http://marquez:5000
+
+x-airflow: &airflow
+  image: apache/airflow:3.4.0-python3.12@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb
+  profiles: ["orchestration"]
+  user: "50000:0"
+  environment: *airflow-env
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    airflow-init:
+      condition: service_completed_successfully
+    docker-proxy:
+      condition: service_started
+    iceberg-rest:
+      condition: service_started
+  restart: unless-stopped
 
 services:
   rustfs:
@@ -92,12 +147,24 @@ services:
       postgres:
         condition: service_healthy
 
+  # Write-audit-publish into the Iceberg Silver of record (Phase 5/6): stage on an audit branch, check, publish.
+  #   docker compose run --rm wap --start-date 2026-09-27 --end-date 2026-09-27   (no dates: the last transform's days)
+  wap:
+    <<: *job
+    entrypoint: ["python", "-m", "pipeline.lakehouse.wap"]
+    depends_on:
+      iceberg-rest:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  # Gold is loaded from Iceberg main (--source iceberg, the default); --source silver reads the Parquet staging
   load:
     <<: *job
     entrypoint: ["python", "-m", "pipeline.load.load_postgres"]
     depends_on:
-      create-buckets:
-        condition: service_completed_successfully
+      iceberg-rest:
+        condition: service_started
       postgres:
         condition: service_healthy
 
@@ -109,7 +176,7 @@ services:
     build:
       context: .
       dockerfile: dbt/Dockerfile
-    image: mlb-statcast-dbt:0.4.0
+    image: mlb-statcast-dbt:0.6.0
     profiles: ["jobs"]
     environment:
       S3_ENDPOINT: http://rustfs:9000
@@ -125,7 +192,7 @@ services:
     volumes:
       - ./dbt:/usr/app/dbt
     ports:
-      - "${DBT_DOCS_PORT:-8080}:8080"   # only published with `run --service-ports` (for docs serve)
+      - "${DBT_DOCS_PORT:-8081}:8080"   # only published with `run --service-ports` (for docs serve); 8080 is Airflow
     depends_on:
       postgres:
         condition: service_healthy
@@ -269,11 +336,12 @@ services:
   # metadata files go to RustFS. A test-grade catalog: no auth, one node. See docs/iceberg.md.
   iceberg-rest:
     image: apache/iceberg-rest-fixture:1.10.1@sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f
-    profiles: ["lakehouse"]
+    profiles: ["jobs", "lakehouse", "orchestration"]
     ports:
       - "${ICEBERG_REST_PORT:-8181}:8181"
     environment:
       CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db   # on the volume below, so it survives restarts
+      CATALOG_CLIENTS: "1"   # one JDBC connection: SQLite allows one writer; a pool of 2 left it locked (SQLITE_BUSY)
       CATALOG_WAREHOUSE: s3://lakehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://rustfs:9000
@@ -296,7 +364,7 @@ services:
     build:
       context: .
       dockerfile: pipeline/lakehouse/Dockerfile
-    image: mlb-statcast-lakehouse:0.5.0
+    image: mlb-statcast-lakehouse:0.6.0
     profiles: ["lakehouse"]
     environment:
       S3_ENDPOINT: http://rustfs:9000
@@ -316,9 +384,165 @@ services:
       postgres:
         condition: service_healthy
 
+  # ---------------------------------------------------------------- Phase 6: orchestration (profile "orchestration")
+  #   docker compose --profile orchestration up -d          # Airflow UI: http://localhost:8080 (airflow / airflow)
+  # Airflow 3.4 with the LocalExecutor: the scheduler runs task processes itself (no Celery, no Redis). Its
+  # metadata database is `airflow` in this project's PostgreSQL (created by create-databases). Each task runs a
+  # pipeline step in the project's own images through DockerOperator (airflow/dags/statcast_common/operators.py).
+  create-databases:
+    image: postgres:17.12-alpine3.24
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        psql -v ON_ERROR_STOP=1 -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+        -v airflow_password="$$AIRFLOW_DB_PASSWORD" -v marquez_password="$$MARQUEZ_DB_PASSWORD"
+        -v grafana_password="$$GRAFANA_DB_PASSWORD" -f /sql/create_databases.sql
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-statcast}
+      POSTGRES_USER: ${POSTGRES_USER:-statcast}
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
+      MARQUEZ_DB_PASSWORD: ${MARQUEZ_DB_PASSWORD:-marquez}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana}
+    volumes:
+      - ./scripts/postgres/create_databases.sql:/sql/create_databases.sql:ro
+    profiles: ["orchestration", "observability"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Docker API for DockerOperator, limited to what it needs (containers, images; no volumes, no exec into other
+  # services' secrets via the raw socket). Only reachable on the Compose network.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    profiles: ["orchestration"]
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 64m
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow
+    entrypoint: ["/bin/bash", "-c"]
+    # After the entrypoint migrates the DB and creates the user: the one-slot pool statcast_daily's writers share
+    command: ["/entrypoint airflow pools set statcast_writes 1 'Iceberg publish, Gold load, dbt build: one at a time'"]
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-airflow}
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    mem_limit: 1g
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    mem_limit: 1536m   # the LocalExecutor runs up to 4 task processes inside this container
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    mem_limit: 512m
+
+  # ---------------------------------------------------------------- Phase 8: observability (profile "observability")
+  #   docker compose --profile observability up -d
+  #   Marquez (lineage) UI http://localhost:3001, API :5000 · Grafana http://localhost:3000 (admin / admin)
+  marquez:
+    image: marquezproject/marquez:0.51.1@sha256:0721c976cff17d8b14f7949d85d6dac9c7ea37cb9fe857caa19833730fcb1a50
+    profiles: ["observability"]
+    environment:
+      MARQUEZ_CONFIG: /usr/src/app/statcast-marquez.yml
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      MARQUEZ_DB_PASSWORD: ${MARQUEZ_DB_PASSWORD:-marquez}
+      JAVA_OPTS: -Xmx384m
+    volumes:
+      - ./observability/marquez/marquez.yml:/usr/src/app/statcast-marquez.yml:ro
+    ports:
+      - "${MARQUEZ_PORT:-5000}:5000"
+    mem_limit: 768m
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  marquez-web:
+    image: marquezproject/marquez-web:0.51.1@sha256:7312112ca0e611b0a37b00d3da6a677485ae4a97622b23d3ae24d849a927868b
+    profiles: ["observability"]
+    environment:
+      MARQUEZ_HOST: marquez
+      MARQUEZ_PORT: 5000
+      WEB_PORT: 3000
+    ports:
+      - "${MARQUEZ_WEB_PORT:-3001}:3000"
+    mem_limit: 256m
+    depends_on:
+      - marquez
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"   # no background plugin downloads; only the built-in PostgreSQL source is used
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana}
+      POSTGRES_DB: ${POSTGRES_DB:-statcast}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://alert-sink:8000/alerts}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    mem_limit: 384m
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # A local stand-in for Slack/PagerDuty: prints and keeps every alert it receives (GET / lists them).
+  # Point ALERT_WEBHOOK_URL in .env at a real webhook to send alerts elsewhere.
+  alert-sink:
+    image: python:3.12.16-slim
+    profiles: ["observability", "orchestration"]
+    command: ["python", "-u", "/app/alert_sink.py"]
+    volumes:
+      - ./observability/alert_sink.py:/app/alert_sink.py:ro
+    ports:
+      - "${ALERT_SINK_PORT:-8099}:8000"
+    mem_limit: 64m
+    restart: unless-stopped
+
 volumes:
   rustfs_data:
   postgres_data:
   kafka_data:
   spark_checkpoints:
   iceberg_catalog:
+  airflow_logs:
+  grafana_data:

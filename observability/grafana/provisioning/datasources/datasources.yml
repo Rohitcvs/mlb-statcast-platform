@@ -1,0 +1,30 @@
+# Grafana datasources, created at startup (provisioning). Both use the read-only grafana_reader role
+# (pg_read_all_data, created by scripts/postgres/create_databases.sql): a dashboard can't change data.
+apiVersion: 1
+
+datasources:
+  - name: Statcast
+    uid: statcast-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_reader
+    isDefault: true
+    jsonData:
+      database: ${POSTGRES_DB}
+      sslmode: disable
+      postgresVersion: 1700
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
+
+  # Airflow's own metadata database: DAG run states and durations, without a StatsD/Prometheus pipeline.
+  - name: Airflow
+    uid: airflow-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_reader
+    jsonData:
+      database: airflow
+      sslmode: disable
+      postgresVersion: 1700
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
