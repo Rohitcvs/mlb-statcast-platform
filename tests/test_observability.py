@@ -29,6 +29,12 @@ def test_run_status_fails_on_failed_or_upstream_failed():
     assert record_run.run_status({"x": "failed", "y": "upstream_failed", "z": "success"}) == ("failed", ["x", "y"])
 
 
+def test_run_type_is_stored_as_the_plain_name():
+    assert record_run.run_type_name("DagRunType.BACKFILL") == "backfill"
+    assert record_run.run_type_name("scheduled") == "scheduled"
+    assert record_run.run_type_name(None) is None
+
+
 def test_expected_game_date_is_the_newest_played_date_before_as_of():
     assert record_run.expected_game_date(PLAYED, D("2026-09-28")) == D("2026-09-27")
     assert record_run.expected_game_date(PLAYED, D("2026-09-27")) == D("2026-09-25")  # as_of itself is not due
@@ -82,6 +88,15 @@ def test_failure_callback_alerts_and_records(monkeypatch):
     monkeypatch.setattr(callbacks, "record", lambda ctx, state, alert_sent=False: recorded.append((state, alert_sent)))
     callbacks.on_failure(context(RuntimeError("x")))
     assert recorded == [("failed", True)]
+
+
+def test_deadline_alert_reads_the_json_context_airflow_passes(monkeypatch):
+    sent = []
+    monkeypatch.setattr(callbacks, "post_webhook", sent.append)
+    dag_run = {"dag_id": "statcast_daily", "dag_run_id": "backfill__2026-09-23T10:00:00+00:00", "queued_at": "x"}
+    callbacks.deadline_missed(context={"dag_run": dag_run, "deadline": {"id": "1", "deadline_time": "2026-12-07"}})
+    assert sent[0]["kind"] == "deadline_missed"
+    assert (sent[0]["dag_id"], sent[0]["run_id"]) == ("statcast_daily", "backfill__2026-09-23T10:00:00+00:00")
 
 
 def test_record_never_raises_without_airflow_or_a_database():

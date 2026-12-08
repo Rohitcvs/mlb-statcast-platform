@@ -125,8 +125,11 @@ with DAG(
             image=settings.JOBS_IMAGE,
             entrypoint=["sh", "-c"],
             command=[
-                'if [ "{{ ti.try_number }}" -le "{{ params.fail_extract_attempts }}" ]; then '
-                'echo "INJECTED FAULT: extract attempt {{ ti.try_number }} fails (demo)" >&2; exit 1; fi; '
+                # attempt within this clearing: a cleared or reused run keeps counting try_number, but each
+                # clear sets max_tries = try_number + retries, so this restarts at 1
+                'if [ "{{ ti.try_number - ti.max_tries + task.retries }}" -le "{{ params.fail_extract_attempts }}" ]; '
+                'then echo "INJECTED FAULT: extract attempt {{ ti.try_number - ti.max_tries + task.retries }} '
+                'fails (demo)" >&2; exit 1; fi; '
                 f"exec python -m pipeline.extract.extract_statcast {' '.join(DAY_ARGS)} --season {SEASON}"
             ],
             retries=3,

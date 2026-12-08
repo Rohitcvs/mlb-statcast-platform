@@ -30,6 +30,8 @@ class PipelineContainer(DockerOperator):
             mount_tmp_dir=False,  # no host bind mount: the scheduler's /tmp isn't a path on the Docker host
             auto_remove="force",  # logs are already streamed into the task log
             mem_limit=mem_limit,
+            # A readable, unique name per attempt (docker ps, docker stats): <dag>.<task>.<task instance id>
+            container_name="{{ ti.dag_id }}.{{ ti.task_id }}.{{ ti.id }}",
             **kwargs,
         )
         self.lineage_inputs = list(inputs)

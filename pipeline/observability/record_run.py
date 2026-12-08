@@ -34,6 +34,11 @@ def run_status(task_states: dict[str, str | None]) -> tuple[str, list[str]]:
     return ("failed" if failed else "success"), failed
 
 
+def run_type_name(raw: str | None) -> str | None:
+    """'DagRunType.BACKFILL' (how the enum renders in a template) -> 'backfill'; 'scheduled' stays 'scheduled'."""
+    return raw.rsplit(".", 1)[-1].lower() if raw else None
+
+
 def expected_game_date(played: list[date], as_of: date) -> date | None:
     before = [d for d in played if d < as_of]
     return max(before) if before else None
@@ -125,7 +130,7 @@ def main() -> None:
         row = {
             "dag_id": args.dag_id,
             "run_id": args.run_id,
-            "run_type": args.run_type,
+            "run_type": run_type_name(args.run_type),
             "game_date": args.game_date,
             "as_of": args.as_of,
             "started_at": args.started_at,

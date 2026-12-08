@@ -108,16 +108,22 @@ def on_success(context: dict) -> None:
 
 
 def deadline_missed(**kwargs) -> None:
-    """Deadline Alert callback: the DAG run hasn't finished within its deadline."""
+    """Deadline Alert callback: the DAG run hasn't finished within its deadline.
+
+    Airflow 3.4 passes a small JSON context, not a task context: context["dag_run"] is the REST API's DAG run
+    as a dict, and context["deadline"] holds the deadline's id and time.
+    """
     context = kwargs.get("context") or {}
-    dag_run = context.get("dag_run")
+    dag_run = context.get("dag_run") or {}
+    deadline = context.get("deadline") or {}
     post_webhook(
         {
             "source": "airflow",
             "kind": "deadline_missed",
-            "dag_id": getattr(dag_run, "dag_id", None),
-            "run_id": getattr(dag_run, "run_id", None),
-            "deadline": str(context.get("deadline", {})),
+            "dag_id": dag_run.get("dag_id"),
+            "run_id": dag_run.get("dag_run_id") or dag_run.get("run_id"),
+            "queued_at": dag_run.get("queued_at"),
+            "deadline_time": str(deadline.get("deadline_time")) if deadline.get("deadline_time") else None,
             "at": datetime.now(timezone.utc).isoformat(),
         }
     )
