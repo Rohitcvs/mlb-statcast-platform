@@ -148,7 +148,8 @@ def main() -> None:
                 results += gold_checks(conn, schedule, args.season, args.start_date, args.end_date)
             if args.command in ("freshness", "all"):
                 as_of = args.as_of or date.today()
-                results += check_freshness(as_of, season_dates(schedule), read_watermark(client))
+                watermark = read_watermark(client)
+                results += check_freshness(as_of, season_dates(schedule), watermark, today=date.today())
         if args.command == "dbt-results":
             results += dbt_results(args.dbt_target)
         record(conn, results, new_run_id())

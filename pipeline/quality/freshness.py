@@ -128,14 +128,32 @@ def dbt_source_freshness(project_dir: Path = DBT_PROJECT_DIR) -> list[CheckResul
 
 
 def check_freshness(
-    as_of: date, season_dates: list[date], watermark: date | None, run_dbt=dbt_source_freshness
+    as_of: date,
+    season_dates: list[date],
+    watermark: date | None,
+    run_dbt=dbt_source_freshness,
+    today: date | None = None,
 ) -> list[CheckResult]:
+    """`today` is the real date. When as_of is in the past (a backfill run judged as of its own interval), the
+    clock-based dbt check is skipped: it compares load times with the database's clock, which is always now, so it
+    can't answer "was Gold fresh as of that day". The watermark check counts game dates and works for any as_of."""
     state = season_state(as_of, season_dates)
     if state != "in_season":
         return all_skipped(state, as_of, season_dates)
     results = [watermark_result(watermark, as_of, season_dates)]
     expected, latest = load_expected(as_of, season_dates)
-    if expected:
+    if today is not None and as_of < today:
+        results.extend(
+            skipped(
+                "freshness.gold_load",
+                f"gold.{t}",
+                f"as of {as_of} (a past date): the clock-based check only runs for today; not checked",
+                "checked when as_of is today",
+                {"as_of": as_of.isoformat(), "today": today.isoformat()},
+            )
+            for t in FRESHNESS_TABLES
+        )
+    elif expected:
         results.extend(run_dbt())
     else:
         results.extend(

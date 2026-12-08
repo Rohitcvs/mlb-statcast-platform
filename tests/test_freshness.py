@@ -75,3 +75,13 @@ def test_during_a_break_the_clock_based_dbt_check_is_skipped():
 def test_the_day_after_games_runs_dbt():
     assert load_expected(date(2026, 4, 16), SEASON) == (True, date(2026, 4, 15))
     assert load_expected(date(2026, 4, 15) + timedelta(days=2), SEASON)[0]
+
+
+def test_a_backfill_judged_as_of_a_past_date_skips_the_clock_based_check_but_counts_game_dates():
+    out = check_freshness(
+        date(2026, 4, 16), SEASON, date(2026, 4, 15), run_dbt=lambda: pytest.fail("dbt ran"), today=date(2026, 12, 7)
+    )
+    statuses = {(r.check_name, r.subject): r.status for r in out}
+    assert statuses[("freshness.watermark", "statcast")] == PASS
+    assert statuses[("freshness.gold_load", "gold.fact_pitch")] == SKIP
+    assert statuses[("freshness.gold_load", "gold.dim_game")] == SKIP
