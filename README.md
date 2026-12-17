@@ -126,7 +126,7 @@ docker compose run --rm dbt build
 # Daily runs (primary): Airflow on http://localhost:8080 (airflow / airflow); dashboards and lineage
 docker compose --profile orchestration --profile observability up -d
 docker compose exec airflow-scheduler airflow dags unpause statcast_daily
-docker compose exec airflow-scheduler airflow backfill create --dag-id statcast_daily     --from-date 2026-09-21 --to-date 2026-09-27T23:59 --reprocess-behavior completed --max-active-runs 1
+scripts/backfill.sh 2026-09-21 2026-09-27      # game dates, one at a time (always --max-active-runs 1)
 # Grafana http://localhost:3000 (admin / admin) · Marquez http://localhost:3001 · alerts: curl localhost:8099
 
 # Daily run without Airflow (fallback): extract -> transform -> wap -> load -> dbt build, then ALWAYS dq all

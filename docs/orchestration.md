@@ -12,8 +12,7 @@ Python and dbt commands as before, in the same Docker images: Airflow only orche
 ```sh
 docker compose --profile orchestration --profile observability up -d   # Airflow UI http://localhost:8080 (airflow / airflow)
 docker compose exec airflow-scheduler airflow dags unpause statcast_daily
-docker compose exec airflow-scheduler airflow backfill create --dag-id statcast_daily \
-    --from-date 2026-09-21 --to-date 2026-09-27T23:59 --reprocess-behavior completed --max-active-runs 1
+scripts/backfill.sh 2026-09-21 2026-09-27              # reprocess game dates, one run at a time
 ```
 
 ## Concepts, using this pipeline
@@ -108,8 +107,24 @@ A fresh scheduled run starts at attempt 1 and gets the intended 30 s → 60 s �
 `fail_extract_attempts` avoids the same trap by counting attempts since the last clear
 (`try_number - max_tries + retries`).
 
-`silver.publish` and `quality_gate` have `retries=0`. Their failures are about the data, and a retry would fail
-the same way.
+**Data failures fail fast; infrastructure failures get a retry.** A task can fail for two different reasons:
+
+- **The data is wrong** (an ERROR check failed). A retry runs the same checks on the same data and fails the
+  same way, only later. It should fail at once and alert.
+- **Something around the task broke**: a crash, Docker trouble, or, on 2026-12-09, the task's API token
+  expiring while the laptop slept ("Invalid auth token", HTTP 403). A retry a minute later usually just works.
+
+The two are told apart by exit code:
+- `run_checks` exits **3** (`DATA_FAILURE_EXIT`) when a check fails; a Python crash exits 1.
+- `quality_gate` sets `fail_fast_exit_codes={3}`, `retries=1`, `retry_delay=1 min`.
+- `PipelineContainer.execute` turns exit code 3 into `AirflowFailException`, the exception Airflow never
+  retries. Every other failure keeps its own exception type, so the normal retry applies.
+
+Tests in [test_dags.py](../tests/test_dags.py) cover both paths:
+- exit 3 raises the no-retry exception;
+- exit 1, a missing code and an API error stay retryable.
+
+`silver.publish` keeps `retries=0`: an audit failure is always about the data.
 
 ### Idempotency
 
@@ -134,7 +149,14 @@ but the table's history would grow with no-op commits, and "identical snapshots"
 - **Catchup:** when a DAG is unpaused, should the scheduler create a run for every interval since `start_date`
   that never ran? `catchup=False` here. Enabling the DAG runs only the latest interval, so turning it on in
   December doesn't launch 250 runs.
-- **Backfill:** reprocesses chosen history on purpose, with `airflow backfill create`.
+- **Backfill:** reprocesses chosen history on purpose, with `airflow backfill create`. Use
+  [scripts/backfill.sh](../scripts/backfill.sh) `START END` rather than typing it. The script:
+  - takes **game dates** and checks them first: valid dates, start ≤ end, end in the past, at most 400 days;
+  - always passes `--max-active-runs 1`;
+  - passes a clean `--dag-run-conf` (no demo faults) unless you give your own;
+  - extends the end to 23:59:59 of END's day, because a game date's run has logical date 10:00 UTC.
+  - Other arguments, such as `--dry-run`, pass through.
+- What `airflow backfill create` does:
   - It creates one run per interval in the range.
   - `--reprocess-behavior completed` reruns days that already succeeded.
   - **`--max-active-runs 1` is required.** A backfill has its own run limit (default 10) and ignores the DAG's
@@ -336,8 +358,8 @@ Two problems found on the way, both fixed:
   heartbeat, retried it, and the backfill continued without intervention.
 
 **Gotcha found:** a backfill that reuses an existing run keeps that run's conf. Re-running 09-26 without
-`--dag-run-conf` injected the bad load again (and the audit stopped it again). Pass an explicit conf, such as
-`--dag-run-conf '{"inject_bad_load": false}'`, when reprocessing a day that had demo params.
+`--dag-run-conf` injected the bad load again (and the audit stopped it again). `scripts/backfill.sh` now always
+passes a clean conf unless you give one.
 
 **Maintenance DAG (real run).**
 
