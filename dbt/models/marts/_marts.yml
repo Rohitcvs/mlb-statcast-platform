@@ -511,3 +511,54 @@ models:
         data_type: bigint
       - name: pitches_thrown
         data_type: bigint
+
+  - name: mart_pitcher_game_velocity
+    description: >
+      One row per pitcher, game and pitch type (thrown pitches only): pitch count, average and max release
+      speed, average spin. The dashboard's velocity-by-game chart reads it; summed over games it equals
+      mart_pitch_arsenal.pitches.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: season
+        data_type: integer
+      - name: pitcher_game_pitch_id
+        data_type: text
+        constraints:
+          - type: not_null
+          - type: primary_key
+        data_tests: [unique, not_null]
+      - name: player_id
+        data_type: bigint
+        constraints:
+          - type: not_null
+        data_tests:
+          - relationships:
+              arguments:
+                to: "source('gold', 'dim_player')"
+                field: player_id
+      - name: game_pk
+        data_type: bigint
+        constraints:
+          - type: not_null
+      - name: game_date
+        data_type: date
+        constraints:
+          - type: not_null
+      - name: pitch_type
+        data_type: text
+      - name: pitch_name
+        data_type: text
+      - name: pitches
+        data_type: bigint
+      - name: tracked_pitches
+        data_type: bigint
+        description: Pitches with a measured release speed (avg_velo is over these).
+      - name: avg_velo
+        data_type: numeric
+        description: "Average release speed in this game, mph."
+      - name: max_velo
+        data_type: numeric
+      - name: avg_spin
+        data_type: numeric
