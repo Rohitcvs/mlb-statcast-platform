@@ -13,14 +13,28 @@ Lineage: Airflow's OpenLineage provider asks each operator for its inputs and ou
 what a container reads, so this subclass declares them and answers through get_openlineage_facets_on_*.
 """
 
+import re
+
+from airflow.providers.docker.exceptions import DockerContainerFailedException
 from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.openlineage.extractors import OperatorLineage
+from airflow.sdk.exceptions import AirflowFailException
 
 from statcast_common import settings
 
 
 class PipelineContainer(DockerOperator):
-    def __init__(self, *, image: str, inputs=(), outputs=(), environment=None, mem_limit="1g", **kwargs):
+    def __init__(
+        self,
+        *,
+        image: str,
+        inputs=(),
+        outputs=(),
+        environment=None,
+        mem_limit="1g",
+        fail_fast_exit_codes=(),
+        **kwargs,
+    ):
         super().__init__(
             image=image,
             docker_url=settings.DOCKER_URL,
@@ -34,8 +48,21 @@ class PipelineContainer(DockerOperator):
             container_name="{{ ti.dag_id }}.{{ ti.task_id }}.{{ ti.id }}",
             **kwargs,
         )
+        self.fail_fast_exit_codes = frozenset(fail_fast_exit_codes)
         self.lineage_inputs = list(inputs)
         self.lineage_outputs = list(outputs)
+
+    def execute(self, context):
+        """Run the container. An exit code in fail_fast_exit_codes means "the data is wrong": raise
+        AirflowFailException, which Airflow never retries. Any other failure (a crash, Docker trouble, an expired
+        API token) is raised unchanged and gets the task's normal retries."""
+        try:
+            return super().execute(context)
+        except DockerContainerFailedException as exc:
+            code = exit_code(exc)
+            if code is not None and code in self.fail_fast_exit_codes:
+                raise AirflowFailException(f"exit code {code}: data-quality failure, not retried") from exc
+            raise
 
     def _lineage(self) -> OperatorLineage:
         return OperatorLineage(inputs=self.lineage_inputs, outputs=self.lineage_outputs)
@@ -48,3 +75,10 @@ class PipelineContainer(DockerOperator):
 
     def get_openlineage_facets_on_failure(self, task_instance) -> OperatorLineage:
         return self._lineage()
+
+
+def exit_code(exc: DockerContainerFailedException) -> int | None:
+    """The container's exit code. The provider only puts it in the message: "Docker container failed:
+    {'StatusCode': 3}"."""
+    match = re.search(r"'StatusCode':\s*(-?\d+)", str(exc))
+    return int(match.group(1)) if match else None

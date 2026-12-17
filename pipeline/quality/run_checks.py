@@ -88,6 +88,16 @@ def gold_checks(conn, schedule: dict, season: int, start: date | None, end: date
     return check_gold(games, gold, start, end)
 
 
+# Exit code when an ERROR check failed: the DATA is wrong, so retrying won't help (Airflow fails fast on it).
+# A crash (database down, bad config) exits 1 like any Python error and may be retried.
+DATA_FAILURE_EXIT = 3
+
+
+def exit_status(results: list[CheckResult]) -> int:
+    """DATA_FAILURE_EXIT if any ERROR check failed (WARNs and skips never change it), else 0."""
+    return DATA_FAILURE_EXIT if any(r.status == FAIL for r in results) else 0
+
+
 DBT_STATUS = {"pass": PASS, "success": PASS, "warn": WARNED, "fail": FAIL, "error": FAIL, "skipped": SKIP}
 
 
@@ -164,8 +174,7 @@ def main() -> None:
                 r.subject,
                 r.observed,
             )
-    if any(r.status == FAIL for r in results):
-        sys.exit(1)
+    sys.exit(exit_status(results))
 
 
 if __name__ == "__main__":

@@ -80,7 +80,6 @@ def test_extract_retries_with_backoff_and_the_audit_does_not_retry(dagbag):
     assert extract.retry_exponential_backoff
     assert extract.max_retry_delay is not None
     assert dag.get_task("silver.publish").retries == 0
-    assert dag.get_task("quality_gate").retries == 0
 
 
 def test_shared_state_writers_share_a_one_slot_pool(dagbag):
@@ -117,3 +116,53 @@ def test_maintenance_dag_order(dagbag):
     for upstream, downstream in zip(order, order[1:]):
         assert dag.get_task(downstream).upstream_task_ids == {upstream}
     assert dag.catchup is False
+
+
+# ------------------------------------------------------------------ the gate: fail fast on data, retry infrastructure
+
+
+def test_the_gate_fails_fast_on_data_and_retries_anything_else_once(dagbag):
+    gate = dagbag.dags["statcast_daily"].get_task("quality_gate")
+    assert gate.fail_fast_exit_codes == {3}  # run_checks.DATA_FAILURE_EXIT
+    assert gate.retries == 1
+    assert gate.retry_delay.total_seconds() <= 120
+
+
+def _container_failing_with(monkeypatch, exc):
+    from airflow.providers.docker.operators.docker import DockerOperator
+    from statcast_common.operators import PipelineContainer
+
+    def fail(self, context):
+        raise exc
+
+    monkeypatch.setattr(DockerOperator, "execute", fail)
+    return PipelineContainer(task_id="gate", image="x", fail_fast_exit_codes={3})
+
+
+def test_a_data_failure_exit_code_raises_the_no_retry_exception(dagbag, monkeypatch):
+    from airflow.providers.docker.exceptions import DockerContainerFailedException
+    from airflow.sdk.exceptions import AirflowFailException
+
+    task = _container_failing_with(
+        monkeypatch, DockerContainerFailedException("Docker container failed: {'StatusCode': 3}")
+    )
+    with pytest.raises(AirflowFailException, match="exit code 3"):
+        task.execute({})
+
+
+@pytest.mark.parametrize("message", ["Docker container failed: {'StatusCode': 1}", "Docker container failed"])
+def test_a_crash_stays_a_normal_retryable_failure(dagbag, monkeypatch, message):
+    from airflow.providers.docker.exceptions import DockerContainerFailedException
+    from airflow.sdk.exceptions import AirflowFailException
+
+    task = _container_failing_with(monkeypatch, DockerContainerFailedException(message))
+    with pytest.raises(DockerContainerFailedException) as raised:
+        task.execute({})
+    assert not isinstance(raised.value, AirflowFailException)
+
+
+def test_an_infrastructure_error_outside_the_container_is_not_swallowed(dagbag, monkeypatch):
+    # 2026-12-09: the task's API token expired ("Invalid auth token"); that must reach Airflow's retry logic
+    task = _container_failing_with(monkeypatch, RuntimeError("API_SERVER_ERROR: 403 Invalid auth token"))
+    with pytest.raises(RuntimeError, match="Invalid auth token"):
+        task.execute({})

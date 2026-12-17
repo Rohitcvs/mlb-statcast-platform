@@ -198,7 +198,11 @@ with DAG(
         # every run until it is backfilled (a backfill of an older day isn't failed by days after it).
         command=["pipeline.quality.run_checks", "all", "--end-date", GAME_DATE, "--as-of", AS_OF, "--season", SEASON],
         trigger_rule=TriggerRule.ALL_DONE,  # runs whatever happened above, like run_daily.sh's final dq all
-        retries=0,
+        # Data failures exit 3 (run_checks.DATA_FAILURE_EXIT) and fail at once; anything else (a crash, an
+        # expired API token as on 2026-12-09) gets one retry a minute later.
+        fail_fast_exit_codes={3},
+        retries=1,
+        retry_delay=timedelta(minutes=1),
         inputs=[lineage.GOLD_FACT_PITCH, lineage.GOLD_DIM_GAME, lineage.BRONZE_SCHEDULE],
         outputs=[lineage.DQ_CHECK_RESULTS],
         doc_md="Completeness and volume on Gold through the game date, and freshness; any ERROR fails the task.",
