@@ -93,6 +93,7 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             dbt/requirements.txt
+            dashboard/requirements.txt
       - name: Install dependencies
         run: pip install -r requirements.txt -r dbt/requirements.txt
       - name: Migrate and load the Gold fixture
@@ -111,6 +112,16 @@ jobs:
       - name: dbt docs generate
         working-directory: dbt
         run: dbt docs generate
+      - name: Dashboard smoke tests (Streamlit AppTest on the fixture marts + seeded stream and ops rows)
+        # A separate virtualenv: the dashboard's fully pinned dependencies stay independent of dbt's.
+        env:
+          DASHBOARD_DATABASE_URL: postgresql://statcast:statcast@localhost:5432/statcast_ci
+          PGPASSWORD: statcast
+        run: |
+          psql -h localhost -U statcast -d statcast_ci -v ON_ERROR_STOP=1 -q -f tests/fixtures/dashboard_seed.sql
+          python -m venv /tmp/dashboard-venv
+          /tmp/dashboard-venv/bin/pip install -q -r dashboard/requirements.txt pytest==9.2.0
+          /tmp/dashboard-venv/bin/python -m pytest -v --noconftest -p no:cacheprovider tests/test_dashboard.py
 
   airflow:
     name: Airflow DAG integrity
@@ -141,7 +152,7 @@ jobs:
       - name: Validate docker-compose.yml (all profiles)
         run: >-
           docker compose --profile jobs --profile streaming --profile lakehouse --profile orchestration
-          --profile observability config --quiet
+          --profile observability --profile dashboard config --quiet
       - name: Validate the Grafana dashboard JSON
         run: python -m json.tool observability/grafana/dashboards/pipeline.json > /dev/null
       - name: Build job and dbt images
@@ -150,3 +161,5 @@ jobs:
         run: docker compose --profile streaming build spark
       - name: Build the lakehouse image (Spark 4.1 + Iceberg jars, PyIceberg, DuckDB extensions)
         run: docker compose --profile lakehouse build lakehouse
+      - name: Build the dashboard image
+        run: docker compose --profile dashboard build dashboard
