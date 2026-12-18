@@ -1,0 +1,73 @@
+name: Terraform
+
+# fmt and validate on every change to infra/terraform; plan on pull requests through OIDC. Never apply from CI:
+# applies are run by a person, after reading the plan (docs/aws.md).
+on:
+  push:
+    branches: [main]
+    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+  pull_request:
+    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "1"
+
+jobs:
+  check:
+    name: fmt and validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+      - name: terraform fmt (every module and root)
+        run: terraform fmt -check -recursive -diff infra/terraform
+      - name: terraform validate (both roots; no AWS credentials or backend needed)
+        run: |
+          for root in bootstrap envs/dev; do
+            terraform -chdir=infra/terraform/$root init -backend=false -input=false -lockfile=readonly
+            terraform -chdir=infra/terraform/$root validate
+          done
+
+  plan:
+    name: plan (OIDC, read-only role)
+    needs: check
+    # Only when the CI role exists (repository variable AWS_PLAN_ROLE_ARN) and the PR comes from this repository:
+    # a fork's pull request gets no OIDC token for this account anyway, so skip instead of failing.
+    if: >-
+      github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != '' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job request GitHub's OIDC token, which AWS exchanges for 1-hour credentials
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: terraform init (remote state, read through the plan role)
+        run: >-
+          terraform -chdir=infra/terraform/envs/dev init -input=false -lockfile=readonly
+          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - name: terraform plan
+        env:
+          TF_VAR_budget_email: ${{ secrets.BUDGET_EMAIL }}
+          TF_VAR_github_repository: ${{ github.repository }}
+        run: |
+          terraform -chdir=infra/terraform/envs/dev plan -input=false -no-color -lock-timeout=2m -out=tfplan \
+            | tee plan.txt
+          {
+            echo '### terraform plan (envs/dev)'
+            echo '```'
+            grep -E '^(Plan:|No changes|  # )' plan.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
