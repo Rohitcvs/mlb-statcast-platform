@@ -396,7 +396,8 @@ services:
       - >-
         psql -v ON_ERROR_STOP=1 -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
         -v airflow_password="$$AIRFLOW_DB_PASSWORD" -v marquez_password="$$MARQUEZ_DB_PASSWORD"
-        -v grafana_password="$$GRAFANA_DB_PASSWORD" -f /sql/create_databases.sql
+        -v grafana_password="$$GRAFANA_DB_PASSWORD" -v dashboard_password="$$DASHBOARD_DB_PASSWORD"
+        -f /sql/create_databases.sql
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-statcast}
       POSTGRES_USER: ${POSTGRES_USER:-statcast}
@@ -404,9 +405,10 @@ services:
       AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
       MARQUEZ_DB_PASSWORD: ${MARQUEZ_DB_PASSWORD:-marquez}
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana}
+      DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:-dashboard}
     volumes:
       - ./scripts/postgres/create_databases.sql:/sql/create_databases.sql:ro
-    profiles: ["orchestration", "observability"]
+    profiles: ["orchestration", "observability", "dashboard"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -536,6 +538,26 @@ services:
     ports:
       - "${ALERT_SINK_PORT:-8099}:8000"
     mem_limit: 64m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Phase 9: dashboard (profile "dashboard")
+  #   docker compose --profile dashboard up -d             # http://localhost:8501
+  # Streamlit, reading the marts, stream and ops tables as the read-only dashboard_reader role. Links on its
+  # Data health page point at Marquez and Grafana on the host (the observability profile).
+  dashboard:
+    build: ./dashboard
+    image: mlb-statcast-dashboard:0.9.0
+    profiles: ["dashboard"]
+    environment:
+      DASHBOARD_DATABASE_URL: postgresql://dashboard_reader:${DASHBOARD_DB_PASSWORD:-dashboard}@postgres:5432/${POSTGRES_DB:-statcast}
+      MARQUEZ_URL: http://localhost:${MARQUEZ_WEB_PORT:-3001}
+      GRAFANA_URL: http://localhost:${GRAFANA_PORT:-3000}
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    mem_limit: 512m
+    depends_on:
+      create-databases:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
