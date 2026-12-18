@@ -11,7 +11,8 @@ baselines with exactly-once results across a crash. Silver of record is an Apach
 DuckDB and PyIceberg alike, where each day is published through write-audit-publish on a branch. Airflow runs
 the pipeline one game date per data interval, with retries, backfills, a quality gate and failure alerts; every
 run writes its metrics to PostgreSQL for a Grafana dashboard and a freshness alert, and OpenLineage events from
-Airflow and dbt draw the lineage graph in Marquez.
+Airflow and dbt draw the lineage graph in Marquez. A Streamlit dashboard shows it all: pitchers, hitters,
+leaderboards, the live stream and the pipeline's health, every number read straight from a dbt mart.
 
 ## Architecture
 
@@ -97,13 +98,24 @@ project's own images; Grafana and Marquez watch it ([orchestration](docs/orchest
   - A cancelled game counted as played.
   - A float4 `sum()` made the marts depend on row order. Two seasons in Gold now produce byte-identical 2026 marts.
 
+## Dashboard
+
+`docker compose --profile dashboard up -d`, then http://localhost:8501. Five pages read the marts, stream tables
+and pipeline metrics as a read-only role, with cached queries. Spot-checks of 5 pitchers and 5 hitters matched
+the marts on 266 of 266 values. A cached page renders in 70–125 ms of script time, and the container peaks at
+173 MiB. [More](docs/dashboard.md)
+
+| Pitcher | Data health |
+|---|---|
+| ![Pitcher page](docs/dashboard/pitcher.png) | ![Data health page](docs/dashboard/health.png) |
+
 ## Tech stack
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
 Kafka 4.3 (KRaft) · Spark 4.2 Structured Streaming · Apache Iceberg 1.12 (REST catalog, PyIceberg, Spark 4.1,
-DuckDB) · Apache Airflow 3.4 (LocalExecutor) · OpenLineage + Marquez 0.51 · Grafana 13 · Docker Compose
+DuckDB) · Apache Airflow 3.4 (LocalExecutor) · OpenLineage + Marquez 0.51 · Grafana 13 · Streamlit 1.68 · Docker Compose
 (profiles) · pytest and ruff · GitHub Actions (lint, tests against PostgreSQL, Airflow DAG integrity, dbt build
-and parse on a fixture, image build)
+and parse on a fixture, dashboard AppTest, image build)
 
 ## Quick start
 
@@ -132,7 +144,8 @@ scripts/backfill.sh 2026-09-21 2026-09-27      # game dates, one at a time (alwa
 # Daily run without Airflow (fallback): extract -> transform -> wap -> load -> dbt build, then ALWAYS dq all
 scripts/run_daily.sh
 
-# Look at it
+# Look at it: the dashboard on http://localhost:8501 (docs/dashboard.md)
+docker compose --profile dashboard up -d
 docker compose exec -T postgres psql -U statcast -d statcast < sql/analysis/sabermetrics_leaderboards.sql
 docker compose exec -T postgres psql -U statcast -d statcast -c "SELECT * FROM dq.latest WHERE status <> 'pass'"
 
@@ -176,6 +189,7 @@ docs/               the details, linked below
 - [Lakehouse: Apache Iceberg](docs/iceberg.md)
 - [Orchestration: Airflow](docs/orchestration.md)
 - [Observability: metrics, alerts, lineage](docs/observability.md)
+- [Dashboard: Streamlit](docs/dashboard.md)
 - [Pipeline verification](docs/verification.md)
 - [Known limitations](docs/known-limitations.md)
 
@@ -191,7 +205,7 @@ docs/               the details, linked below
 | **6. Orchestration** ✅ | Airflow 3.4: one game date per data interval, sensor, retries with backoff, idempotent backfills, WAP into Iceberg as the Silver of record, quality gate, failure callbacks and alerts, weekly Iceberg maintenance |
 | 7. Cloud | Terraform-managed AWS: S3, Glue Data Catalog for Iceberg, RDS / Redshift, managed scheduling |
 | **8. Observability** ✅ | Per-run metrics in PostgreSQL, Grafana dashboard and freshness alert, OpenLineage lineage from Airflow and dbt in Marquez |
-| 9. Dashboard app | Pitcher/hitter analytics app on Gold |
+| **9. Dashboard** ✅ | Streamlit app on the marts: pitcher arsenal and velocity by game, hitter lines with Savant-validated marks, leaderboards, live velocity alerts, data health; read-only role, cached queries, AppTest in CI |
 
 Data: [Baseball Savant](https://baseballsavant.mlb.com/csv-docs) and the [MLB Stats API](https://statsapi.mlb.com).
 Data © MLB Advanced Media. A personal educational project, not affiliated with MLB.
