@@ -4,6 +4,11 @@ A **catalog** is the one thing every engine must agree on: it maps a table name 
 of the table's current metadata file, and swaps that pointer atomically on each commit. The data and metadata
 files themselves sit in object storage (RustFS, bucket `lakehouse`); each engine reads them directly. Here the
 catalog is a REST service (the Iceberg REST catalog protocol), so any engine that speaks it can use the table.
+
+Two catalogs, one code path: ICEBERG_CATALOG=rest (default) is the local REST catalog on RustFS; ICEBERG_CATALOG=glue
+is the AWS Glue Data Catalog with the table in S3 (Phase 7, infra/terraform). The loader and write-audit-publish
+only call iceberg_catalog(), so the same code writes either one. Spark and DuckDB here stay on the REST catalog;
+on AWS, Athena is the query engine.
 """
 
 from pipeline.common import config
@@ -20,14 +25,60 @@ def s3_properties() -> dict[str, str]:
     }
 
 
-def rest_catalog(name: str = "lakehouse"):
+def aws_credentials(profile: str) -> dict[str, str]:
+    """Temporary or long-lived keys for an AWS CLI profile, resolved by boto3 (SSO, assume-role and plain keys alike).
+
+    Passed to PyIceberg explicitly because the containers also set AWS_ACCESS_KEY_ID to the RustFS keys, which the
+    default credential chain would otherwise pick up and send to real AWS.
+    """
+    import boto3
+
+    creds = boto3.Session(profile_name=profile).get_credentials()
+    if creds is None:
+        raise SystemExit(f"No AWS credentials for profile {profile}; run `aws sso login` or set one up")
+    frozen = creds.get_frozen_credentials()
+    keys = {"access-key-id": frozen.access_key, "secret-access-key": frozen.secret_key}
+    if frozen.token:
+        keys["session-token"] = frozen.token
+    return keys
+
+
+def catalog_properties(kind: str | None = None, credentials: dict[str, str] | None = None) -> dict[str, str]:
+    """load_catalog() properties for the configured catalog: the local REST catalog, or AWS Glue.
+
+    `credentials` (glue only) defaults to the LAKEHOUSE_AWS_PROFILE profile's; tests pass fake ones.
+    """
+    kind = kind or config.ICEBERG_CATALOG
+    if kind == "rest":
+        return {"type": "rest", "uri": config.ICEBERG_REST_URI, **s3_properties()}
+    if kind == "glue":
+        if not config.LAKEHOUSE_WAREHOUSE.startswith("s3://"):
+            raise SystemExit("ICEBERG_CATALOG=glue needs LAKEHOUSE_WAREHOUSE=s3://<warehouse bucket>")
+        # Always a named profile ("default" if none is set): with an explicit profile, botocore skips the
+        # environment-variable credentials, which in the containers are the RustFS keys.
+        creds = credentials if credentials is not None else aws_credentials(config.LAKEHOUSE_AWS_PROFILE or "default")
+        region = config.LAKEHOUSE_AWS_REGION
+        # Real S3: no endpoint override and virtual-hosted URLs, unlike RustFS. The same keys sign Glue and S3 calls.
+        return {
+            "type": "glue",
+            "warehouse": config.LAKEHOUSE_WAREHOUSE.rstrip("/"),
+            "glue.region": region,
+            "s3.region": region,
+            **{f"glue.{k}": v for k, v in creds.items()},
+            **{f"s3.{k}": v for k, v in creds.items()},
+        }
+    raise SystemExit(f"ICEBERG_CATALOG must be 'rest' or 'glue', not {kind!r}")
+
+
+def iceberg_catalog(name: str = "lakehouse"):
+    """The PyIceberg catalog chosen by ICEBERG_CATALOG (rest by default)."""
     from pyiceberg.catalog import load_catalog
 
-    return load_catalog(name, type="rest", uri=config.ICEBERG_REST_URI, **s3_properties())
+    return load_catalog(name, **catalog_properties())
 
 
 def pitches_table(catalog=None):
-    return (catalog or rest_catalog()).load_table(config.ICEBERG_TABLE)
+    return (catalog or iceberg_catalog()).load_table(config.ICEBERG_TABLE)
 
 
 def spark_session(app_name: str = "lakehouse", catalog: str = "lakehouse"):

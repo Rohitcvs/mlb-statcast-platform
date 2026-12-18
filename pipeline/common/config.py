@@ -32,6 +32,15 @@ ICEBERG_REST_URI = os.getenv("ICEBERG_REST_URI", "http://localhost:8181")
 LAKEHOUSE_BUCKET = os.getenv("LAKEHOUSE_BUCKET", "lakehouse")
 ICEBERG_TABLE = os.getenv("ICEBERG_TABLE", "silver.pitches")  # namespace.table
 
+# Phase 7: which Iceberg catalog PyIceberg writes through. "rest" (default) is the local REST catalog with data on
+# RustFS; "glue" is the AWS Glue Data Catalog with data in a real S3 bucket. In glue mode the table lives at
+# s3://LAKEHOUSE_WAREHOUSE/... and AWS credentials come from LAKEHOUSE_AWS_PROFILE (an AWS CLI/SSO profile, e.g.
+# one that assumes the Terraform-managed pipeline role), never from the RustFS keys above.
+ICEBERG_CATALOG = os.getenv("ICEBERG_CATALOG", "rest")
+LAKEHOUSE_WAREHOUSE = os.getenv("LAKEHOUSE_WAREHOUSE", "")  # glue: s3://<warehouse bucket>
+LAKEHOUSE_AWS_PROFILE = os.getenv("LAKEHOUSE_AWS_PROFILE") or None
+LAKEHOUSE_AWS_REGION = os.getenv("LAKEHOUSE_AWS_REGION", "us-east-2")
+
 # Identifies this client to MLB and Baseball Savant without any personal details.
 USER_AGENT = os.getenv("HTTP_USER_AGENT", "statcast-batch-loader/0.1 (educational data pipeline; python-requests)")
 

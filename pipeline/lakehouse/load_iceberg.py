@@ -19,7 +19,7 @@ from datetime import date
 
 from pipeline.common import config, storage
 from pipeline.common.dates import parse_date
-from pipeline.lakehouse.catalog import rest_catalog
+from pipeline.lakehouse.catalog import iceberg_catalog
 from pipeline.lakehouse.table import create_table, write_day
 from pipeline.load.load_postgres import read_silver_day
 
@@ -71,7 +71,7 @@ def main() -> None:
     else:
         raise SystemExit("Pass --season, or both --start-date and --end-date")
 
-    table = create_table(rest_catalog(), config.ICEBERG_TABLE)
+    table = create_table(iceberg_catalog(), config.ICEBERG_TABLE)
     if args.branch != "main" and table.metadata.refs.get(args.branch) is None:
         table.manage_snapshots().create_branch(table.current_snapshot().snapshot_id, args.branch).commit()
         log.info("created branch %s at snapshot %s", args.branch, table.current_snapshot().snapshot_id)

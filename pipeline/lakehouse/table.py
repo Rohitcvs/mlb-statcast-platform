@@ -120,8 +120,23 @@ def pitch_sort_order(schema: Schema) -> SortOrder:
 
 
 def create_table(catalog, identifier: str, location: str | None = None):
+    """Open the table, creating it (and its namespace) only if it doesn't exist yet.
+
+    Reads first instead of PyIceberg's create_*_if_not_exists, which try the create and catch "already exists":
+    on Glue a create writes the new table's metadata.json to S3 before Glue refuses it, leaving an orphan file
+    on every run, and creating a namespace would need glue:CreateDatabase, which the pipeline role doesn't have.
+    """
+    from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
+
+    try:
+        return catalog.load_table(identifier)
+    except NoSuchTableError:
+        pass
     namespace = identifier.rsplit(".", 1)[0]
-    catalog.create_namespace_if_not_exists(namespace)
+    try:
+        catalog.load_namespace_properties(namespace)
+    except NoSuchNamespaceError:
+        catalog.create_namespace(namespace)
     schema = pitch_schema()
     return catalog.create_table_if_not_exists(
         identifier,

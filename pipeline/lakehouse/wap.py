@@ -31,7 +31,7 @@ from pyiceberg.expressions import And, EqualTo, GreaterThanOrEqual, In, LessThan
 from pipeline.common import config, storage
 from pipeline.common.dates import parse_date
 from pipeline.common.schedule import ScheduledGame, played_games
-from pipeline.lakehouse.catalog import rest_catalog
+from pipeline.lakehouse.catalog import iceberg_catalog
 from pipeline.quality.gold_checks import GoldGame, check_gold
 from pipeline.quality.results import ERROR, FAIL, CheckResult
 
@@ -261,7 +261,9 @@ def main() -> None:
     if inject and staged:
         first = min(staged)
         staged[first] = truncate_game(staged[first])
-    table = rest_catalog().load_table(config.ICEBERG_TABLE)
+    from pipeline.lakehouse.table import create_table
+
+    table = create_table(iceberg_catalog(), config.ICEBERG_TABLE)  # no-op if it exists
     scheduled = scheduled_games(client, {start.year, end.year})
     outcome = run_wap(
         table, start, end, args.branch or f"audit-{start.isoformat()}", scheduled, staged, args.drop_failed
