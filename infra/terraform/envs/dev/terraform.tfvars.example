@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (gitignored). Terraform loads it automatically.
+budget_email      = "you@example.com"
+github_repository = "<owner>/<repo>"   # enables the OIDC role for terraform plan in pull requests

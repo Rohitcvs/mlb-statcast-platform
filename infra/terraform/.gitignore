@@ -1,0 +1,11 @@
+# Terraform working files: provider binaries, local state, plans and the values specific to one account.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+terraform.tfvars
+backend.hcl
+*_override.tf
+.terraform-plugin-cache/
