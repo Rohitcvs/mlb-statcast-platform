@@ -173,6 +173,7 @@ pipeline/           the Python package, run as `python -m pipeline.<step>.<modul
 airflow/dags/       statcast_daily, lakehouse_maintenance, statcast_common/ (operator, callbacks, lineage datasets)
 observability/      Grafana provisioning (datasources, dashboard, freshness alert), Marquez config, alert sink
 scripts/            run_daily.sh (fallback), postgres/ (Airflow/Marquez/Grafana databases), validation/, demos/
+infra/terraform/    AWS: bootstrap (state bucket), envs/dev, modules/ storage, catalog, iam
 dbt/                staging / intermediate / marts, stat macros, data tests, CI fixture
 sql/                migrations 001-010 and analysis queries
 tests/              pytest: rules, contract and drift, checks, runner, extraction with fakes, PostgreSQL upserts
@@ -190,6 +191,7 @@ docs/               the details, linked below
 - [Orchestration: Airflow](docs/orchestration.md)
 - [Observability: metrics, alerts, lineage](docs/observability.md)
 - [Dashboard: Streamlit](docs/dashboard.md)
+- [AWS: Terraform, S3, Glue, Athena](docs/aws.md)
 - [Pipeline verification](docs/verification.md)
 - [Known limitations](docs/known-limitations.md)
 
@@ -203,7 +205,7 @@ docs/               the details, linked below
 | **4. Streaming** ✅ | Kafka replay of live pitch events, Spark Structured Streaming velocity windows and alerts, DLQ |
 | **5. Lakehouse** ✅ | Iceberg table of Silver pitches on a REST catalog: three engines, time travel, schema and partition evolution, write-audit-publish branches, compaction and expiry |
 | **6. Orchestration** ✅ | Airflow 3.4: one game date per data interval, sensor, retries with backoff, idempotent backfills, WAP into Iceberg as the Silver of record, quality gate, failure callbacks and alerts, weekly Iceberg maintenance |
-| 7. Cloud | Terraform-managed AWS: S3, Glue Data Catalog for Iceberg, RDS / Redshift, managed scheduling |
+| 7. Cloud (code ready, apply pending) | Terraform: S3 with remote state and locking, Glue Data Catalog for the Iceberg table (same WAP code, `ICEBERG_CATALOG=glue`), Athena, least-privilege IAM roles, $5 budget alert, OIDC `terraform plan` in CI |
 | **8. Observability** ✅ | Per-run metrics in PostgreSQL, Grafana dashboard and freshness alert, OpenLineage lineage from Airflow and dbt in Marquez |
 | **9. Dashboard** ✅ | Streamlit app on the marts: pitcher arsenal and velocity by game, hitter lines with Savant-validated marks, leaderboards, live velocity alerts, data health; read-only role, cached queries, AppTest in CI |
 
