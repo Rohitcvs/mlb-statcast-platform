@@ -5,9 +5,9 @@ name: Terraform
 on:
   push:
     branches: [main]
-    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["infra/terraform/**", "scripts/terraform.sh", ".github/workflows/terraform.yml"]
   pull_request:
-    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["infra/terraform/**", "scripts/terraform.sh", ".github/workflows/terraform.yml"]
 
 permissions:
   contents: read
