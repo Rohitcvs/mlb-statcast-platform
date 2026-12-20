@@ -3,7 +3,7 @@
 #
 #   scripts/terraform.sh <root> <terraform args...>
 #   scripts/terraform.sh bootstrap plan -out=tfplan
-#   AWS_PROFILE=statcast-admin scripts/terraform.sh envs/dev plan -out=tfplan
+#   scripts/terraform.sh envs/dev plan -out=tfplan          # AWS_PROFILE defaults to statcast-admin
 #
 # <root> is a folder under infra/terraform. AWS credentials come from your AWS CLI config (~/.aws, mounted
 # read-only) and AWS_PROFILE; SSO profiles work after `aws sso login`. No key is ever passed on the command line.
@@ -21,6 +21,6 @@ tty=(); [[ -t 0 && -t 1 ]] && tty=(-it)
 MSYS_NO_PATHCONV=1 exec docker run --rm "${tty[@]}" \
   -v "$(host "$repo"):/repo" -w "/repo/infra/terraform/$root" \
   -v "$(host "$HOME/.aws"):/root/.aws:ro" \
-  -e AWS_PROFILE="${AWS_PROFILE:-default}" -e TF_IN_AUTOMATION=1 -e TF_VAR_budget_email \
+  -e AWS_PROFILE="${AWS_PROFILE:-statcast-admin}" -e TF_IN_AUTOMATION=1 -e TF_VAR_budget_email \
   -e TF_PLUGIN_CACHE_DIR=/repo/infra/terraform/.terraform-plugin-cache \
   "$TERRAFORM_IMAGE" "$@"
