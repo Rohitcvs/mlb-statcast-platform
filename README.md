@@ -1,5 +1,9 @@
 # MLB Statcast Data Platform
 
+[![CI](https://github.com/Rohitcvs/mlb-statcast-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Rohitcvs/mlb-statcast-platform/actions/workflows/ci.yml)
+[![Terraform](https://github.com/Rohitcvs/mlb-statcast-platform/actions/workflows/terraform.yml/badge.svg)](https://github.com/Rohitcvs/mlb-statcast-platform/actions/workflows/terraform.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A batch data platform for every pitch of the 2025 and 2026 MLB regular seasons. It downloads Baseball Savant's
 pitch-level export politely, one day at a time, into Bronze/Silver layers in S3-compatible storage, then loads a
 PostgreSQL star schema with idempotent upserts. dbt computes sabermetrics (wOBA, xwOBA, FIP, whiff%, barrels),
@@ -223,3 +227,7 @@ docs/               the details, linked below
 
 Data: [Baseball Savant](https://baseballsavant.mlb.com/csv-docs) and the [MLB Stats API](https://statsapi.mlb.com).
 Data © MLB Advanced Media. A personal educational project, not affiliated with MLB.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
