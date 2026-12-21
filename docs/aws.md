@@ -201,6 +201,23 @@ container's environment are never sent to AWS ([catalog.py](../pipeline/lakehous
 
 CI never applies.
 
+## Pausing and resuming
+
+Since 2026-12-20 the stack keeps running, but the `statcast-admin` access key is **deactivated**. While paused:
+- Nothing on the laptop can change or read the stack. That covers `statcast-admin`, and also `statcast-pipeline`
+  and `statcast-analyst`, which sign in through it.
+- The stack keeps costing only its storage, and the $5 budget alert stays on.
+- GitHub's `terraform plan` job is unaffected, because it signs in through OIDC, not this key.
+
+To resume:
+1. Sign in to the AWS console as the root user.
+2. Go to **IAM > Users > statcast-admin > Security credentials**.
+3. Set the access key to **Active**.
+4. Check it: `aws sts get-caller-identity --profile statcast-admin` should show account 596639491788 again.
+
+To pause again, set the key back to Inactive, from the same console page or with
+`aws iam update-access-key --user-name statcast-admin --access-key-id <id> --status Inactive`.
+
 ## Tear down
 
 ```sh
