@@ -121,11 +121,15 @@ Nothing in the stack accrues cost while idle, except storage of a few MB.
 
 ## Setup: credentials, never in the repository
 
-Terraform and the pipeline use your local AWS CLI configuration. Prefer IAM Identity Center (SSO):
+Terraform and the pipeline use your local AWS CLI configuration. `scripts/terraform.sh` uses the profile
+`statcast-admin` unless `AWS_PROFILE` says otherwise. Prefer IAM Identity Center (SSO):
 `aws configure sso`, then `aws sso login --profile statcast-admin`. Long-lived access keys are discouraged; if
 you use them, they stay in `~/.aws/credentials`. Nothing in this repository or in GitHub holds a key.
 
 `~/.aws/config`:
+
+The deployment below used an IAM user's access key for `statcast-admin` (kept in `~/.aws/credentials`); an SSO
+profile is a drop-in replacement and needs no key at all.
 
 ```ini
 [profile statcast-admin]          # runs Terraform: an SSO permission set (or user) that can manage S3, Glue,
@@ -166,11 +170,17 @@ scripts/terraform.sh envs/dev plan -out=tfplan        # read it
 scripts/terraform.sh envs/dev apply tfplan
 scripts/terraform.sh envs/dev output pipeline_env
 
-# 3. Write a month of Silver to the AWS Iceberg table with the existing write-audit-publish code
-docker compose --profile lakehouse run --rm -v ~/.aws:/root/.aws:ro \
-  -e ICEBERG_CATALOG=glue -e ICEBERG_TABLE=statcast_silver.pitches \
-  -e LAKEHOUSE_WAREHOUSE=s3://statcast-<account id>-warehouse -e LAKEHOUSE_AWS_PROFILE=statcast-pipeline \
-  lakehouse pipeline.lakehouse.wap --start-date 2026-04-01 --end-date 2026-04-30
+# 3. Write a month of Silver to the AWS Iceberg table with the existing loader and write-audit-publish code.
+#    A new table's first load goes straight to main (WAP needs a snapshot on main to branch from); every later
+#    range is staged on a branch, audited, and published.
+G="-v $HOME/.aws:/root/.aws:ro -e ICEBERG_CATALOG=glue -e ICEBERG_TABLE=statcast_silver.pitches \
+   -e LAKEHOUSE_WAREHOUSE=s3://statcast-<account id>-warehouse -e LAKEHOUSE_AWS_PROFILE=statcast-pipeline"
+docker compose --profile lakehouse run --rm --no-deps $G lakehouse pipeline.lakehouse.load_iceberg \
+  --start-date 2026-04-01 --end-date 2026-04-15
+docker compose --profile lakehouse run --rm --no-deps $G lakehouse pipeline.lakehouse.wap \
+  --start-date 2026-04-16 --end-date 2026-04-30
+docker compose --profile lakehouse run --rm --no-deps $G lakehouse pipeline.lakehouse.reconcile \
+  --season 2026 --start-date 2026-04-01 --end-date 2026-04-30 --engine pyiceberg
 ```
 
 Silver is still read from RustFS. Only the Iceberg writes go to AWS, signed with the pipeline role's
@@ -207,6 +217,102 @@ results.
 Removing the state bucket itself is a separate, deliberate step: run the same plan -destroy and apply in
 `bootstrap` after emptying the bucket of every state version.
 
-## Verification
+## Verification (2026-12-20, account 596639491788, us-east-2)
 
-Pending the first apply.
+**Apply.** The bootstrap was applied first: 7 resources, the state bucket `statcast-tfstate-596639491788`. Then
+`envs/dev` was initialised against that bucket and planned again; it was the same 31 resources as the reviewed
+preview. Its apply added **31, changed 0, destroyed 0**. The pipeline and analyst roles were both assumed from
+`statcast-admin` (`assumed-role/statcast-pipeline/...`, `assumed-role/statcast-analyst/...`).
+
+### 1. One month of 2026 Silver in the AWS Iceberg table, reconciled with Gold
+
+Silver was read from RustFS and written to `statcast_silver.pitches` through Glue, signed as `statcast-pipeline`:
+
+| Step | Code | Result |
+|---|---|---|
+| April 1–15 | `load_iceberg` (first load, straight to main) | 15 days, **58,814** pitches, 2 min 32 s; main at snapshot `6596510500653962782` |
+| April 16–30 | `wap`: write to branch `audit-2026-04-16`, audit, publish | **58,519** pitches; **75 audit checks, 0 failures**; fast-forwarded main to `2132057166330619208`; 4 min 27 s |
+| Reconcile | `reconcile --engine pyiceberg`, April window | Iceberg **117,333 pitches in 392 games**, Gold 117,333 in 392; **0 games differ** |
+
+The table is 112 objects, 6.7 MB, in `s3://statcast-596639491788-warehouse/statcast_silver.db/pitches/`.
+
+### 2. Athena (as `statcast-analyst`, workgroup `statcast`)
+
+```sql
+SELECT count(*) AS pitches, count(DISTINCT game_pk) AS games, min(game_date) AS first_day, max(game_date) AS last_day
+FROM pitches;
+-- 117333 | 392 | 2026-04-01 | 2026-04-30          scanned 8,540 bytes, 815 ms
+
+SELECT pitch_type, count(*) AS pitches, round(avg(release_speed), 1) AS avg_velo
+FROM pitches
+WHERE game_date BETWEEN DATE '2026-04-01' AND DATE '2026-04-30' AND pitch_type IS NOT NULL
+GROUP BY pitch_type ORDER BY pitches DESC LIMIT 5;
+-- FF 35350 94.5 | SI 19162 93.9 | SL 15113 86.1 | CH 13384 86.0 | ST 9972 82.6     scanned 206,652 bytes, 811 ms
+```
+
+The count query needed only 8.5 KB: Athena answered it from Parquet footers and Iceberg metadata. The second
+read two columns, about 200 KB. Both are billed at Athena's **10 MB minimum: $0.00005 per query**.
+
+### 3. Access-denied tests
+
+Every attempt outside a role's policy was refused (AWS CLI exit 1 or 254, `AccessDenied`/`AccessDeniedException`):
+
+| Role | Attempt | Result |
+|---|---|---|
+| analyst | put an object into the warehouse | denied |
+| analyst | put an object into Bronze | denied |
+| analyst | delete a file under the table's location | denied |
+| analyst | `glue delete-table` statcast_silver.pitches | denied |
+| analyst | `glue update-database` | denied |
+| analyst | list the Bronze bucket | denied |
+| analyst | Athena `DELETE FROM pitches WHERE ...` | FAILED: `PERMISSION_DENIED ... not authorized to perform: s3:PutObject` |
+| pipeline | list the Terraform state bucket | denied |
+| pipeline | read `envs/dev/terraform.tfstate` | denied (403) |
+| pipeline | list the Athena results bucket | denied |
+| pipeline | `glue delete-table` | denied |
+| pipeline | `glue create-database` other_db | denied |
+| pipeline | Athena `StartQueryExecution` | denied |
+| pipeline | delete an object from Bronze | denied |
+| pipeline | put into Bronze, list the warehouse (controls) | allowed, as designed |
+
+The test object was then removed with the admin profile, versions included, so Bronze is empty again.
+
+### 4. Time travel on the AWS table
+
+```sql
+SELECT count(*), count(DISTINCT game_pk), max(game_date) FROM pitches FOR VERSION AS OF 6596510500653962782;
+-- 58814 | 197 | 2026-04-15      the table right after the April 1-15 load, before the WAP publish
+
+SELECT count(*) FROM pitches FOR TIMESTAMP AS OF TIMESTAMP '2026-12-20 06:48:00 UTC';
+-- 33751                         mid-way through the first load (one snapshot per day)
+
+SELECT snapshot_id, committed_at, operation FROM "pitches$snapshots" ORDER BY committed_at DESC LIMIT 3;
+-- 2132057166330619208 06:53:05 append | 5635400626273826551 06:52:43 append | ...
+```
+
+### 5. Actual cost
+
+The `statcast-monthly` budget is in place: $5.00 limit, notifications ACTUAL > 80% and FORECASTED > 100% to
+an EMAIL subscriber. At the time of writing it reported **$0.00** actual spend (AWS refreshes budget spend
+a few times a day, so the day's usage appears later). From the usage itself:
+- S3: 6.7 MB stored and a few hundred requests.
+- Athena: 6 queries at the 10 MB minimum, $0.0003.
+- Glue: within its free tier.
+
+The total is **well under one cent**. The Cost Explorer API wasn't used, because it charges $0.01 per request.
+
+### 6. Teardown
+
+| Check | Result |
+|---|---|
+| `plan -destroy` in envs/dev | **0 to add, 0 to change, 31 to destroy**: the budget, 3 × 7 bucket resources, 2 catalog resources (Glue database and Athena workgroup) and 7 IAM resources, exactly what was created |
+| `plan -destroy` in bootstrap | 7 to destroy |
+| A normal plan right after (`-detailed-exitcode`) | exit 0: no drift |
+
+The warehouse now holds the table, and `force_destroy_buckets` is false by default. A real destroy would
+therefore stop at that bucket rather than delete data, as designed:
+1. Empty it, or apply `force_destroy_buckets = true`.
+2. Destroy.
+
+Deleting the Glue database also deletes the `pitches` table entry. The pipeline created that entry, not
+Terraform.

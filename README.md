@@ -109,6 +109,18 @@ the marts on 266 of 266 values. A cached page renders in 70–125 ms of script t
 |---|---|
 | ![Pitcher page](docs/dashboard/pitcher.png) | ![Data health page](docs/dashboard/health.png) |
 
+## AWS
+
+Terraform ([infra/terraform](infra/terraform)) builds a pay-per-use lakehouse on AWS:
+- S3 buckets with encryption, versioning and lifecycle rules, plus remote state with locking.
+- A Glue Data Catalog database for Iceberg, and an Athena workgroup.
+- Least-privilege pipeline, analyst and CI roles, a $5 budget alert, and OIDC plans in CI.
+
+The existing loader and write-audit-publish code wrote April 2026 to the Glue table, by setting
+`ICEBERG_CATALOG=glue`. The table reconciles with Gold: 117,333 pitches in 392 games, 0 games differ. Athena
+queries it for the 10 MB minimum ($0.00005 per query), including time travel to earlier snapshots. 14
+out-of-policy actions were denied. Idle cost is a fraction of a cent a month. [More](docs/aws.md)
+
 ## Tech stack
 
 Python 3.12 (pandas, PyArrow, psycopg) · PostgreSQL 17 · dbt Core 1.12 · RustFS (S3-compatible) ·
@@ -205,7 +217,7 @@ docs/               the details, linked below
 | **4. Streaming** ✅ | Kafka replay of live pitch events, Spark Structured Streaming velocity windows and alerts, DLQ |
 | **5. Lakehouse** ✅ | Iceberg table of Silver pitches on a REST catalog: three engines, time travel, schema and partition evolution, write-audit-publish branches, compaction and expiry |
 | **6. Orchestration** ✅ | Airflow 3.4: one game date per data interval, sensor, retries with backoff, idempotent backfills, WAP into Iceberg as the Silver of record, quality gate, failure callbacks and alerts, weekly Iceberg maintenance |
-| 7. Cloud (code ready, apply pending) | Terraform: S3 with remote state and locking, Glue Data Catalog for the Iceberg table (same WAP code, `ICEBERG_CATALOG=glue`), Athena, least-privilege IAM roles, $5 budget alert, OIDC `terraform plan` in CI |
+| **7. Cloud** ✅ | Terraform on AWS: S3 with remote state and locking, Glue Data Catalog for the Iceberg table (same WAP code, `ICEBERG_CATALOG=glue`; one month reconciled with Gold, 0 games differ), Athena with time travel, least-privilege IAM roles (14 access-denied tests), $5 budget alert, OIDC `terraform plan` in CI |
 | **8. Observability** ✅ | Per-run metrics in PostgreSQL, Grafana dashboard and freshness alert, OpenLineage lineage from Airflow and dbt in Marquez |
 | **9. Dashboard** ✅ | Streamlit app on the marts: pitcher arsenal and velocity by game, hitter lines with Savant-validated marks, leaderboards, live velocity alerts, data health; read-only role, cached queries, AppTest in CI |
 

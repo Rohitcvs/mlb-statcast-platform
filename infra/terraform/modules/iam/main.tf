@@ -36,6 +36,8 @@ locals {
   # Pipeline and analyst roles are assumed by people/processes in THIS account that IAM already allows to call
   # sts:AssumeRole on them (your admin or SSO user). The account root principal means "delegate to IAM in this
   # account", not "the root user".
+  github_subject_prefix = var.github_subject_prefix != "" ? var.github_subject_prefix : "repo:${var.github_repository}"
+
   trusted = length(var.trusted_principal_arns) > 0 ? var.trusted_principal_arns : ["arn:${local.arn}:iam::${local.account}:root"]
 }
 
@@ -174,11 +176,12 @@ data "aws_iam_policy_document" "assume_from_github_prs" {
       values   = ["sts.amazonaws.com"]
     }
     # Only pull-request jobs of this one repository: no other repo, branch push or fork's workflow on another
-    # repo can assume it.
+    # repo can assume it. The subject prefix is "repo:owner/repo", or with GitHub's immutable subjects
+    # "repo:owner@<owner id>/repo@<repo id>", which a renamed or re-created repository can't reuse.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:pull_request"]
+      values   = ["${local.github_subject_prefix}:pull_request"]
     }
   }
 }

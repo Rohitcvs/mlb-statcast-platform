@@ -5,9 +5,9 @@ name: Terraform
 on:
   push:
     branches: [main]
-    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["infra/terraform/**", "scripts/terraform.sh", ".github/workflows/terraform.yml"]
   pull_request:
-    paths: ["infra/terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["infra/terraform/**", "scripts/terraform.sh", ".github/workflows/terraform.yml"]
 
 permissions:
   contents: read
@@ -62,6 +62,9 @@ jobs:
         env:
           TF_VAR_budget_email: ${{ secrets.BUDGET_EMAIL }}
           TF_VAR_github_repository: ${{ github.repository }}
+          # This repository uses GitHub's immutable OIDC subjects; the same value as terraform.tfvars, from context.
+          TF_VAR_github_subject_prefix: >-
+            repo:${{ github.repository_owner }}@${{ github.repository_owner_id }}/${{ github.event.repository.name }}@${{ github.repository_id }}
         run: |
           terraform -chdir=infra/terraform/envs/dev plan -input=false -no-color -lock-timeout=2m -out=tfplan \
             | tee plan.txt

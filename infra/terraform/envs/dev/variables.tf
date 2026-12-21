@@ -30,6 +30,12 @@ variable "github_repository" {
   default     = ""
 }
 
+variable "github_subject_prefix" {
+  description = "Set when the repository uses GitHub's immutable OIDC subjects: repo:<owner>@<owner id>/<repo>@<repo id>."
+  type        = string
+  default     = ""
+}
+
 variable "force_destroy_buckets" {
   description = "Let destroy delete the Bronze and warehouse buckets with their objects. Off: destroy stops at non-empty buckets."
   type        = bool
