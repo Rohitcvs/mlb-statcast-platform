@@ -37,6 +37,12 @@ variable "github_repository" {
   default     = ""
 }
 
+variable "github_subject_prefix" {
+  description = "OIDC subject prefix of the repository: empty for repo:<owner>/<repo>, or the immutable form repo:<owner>@<owner id>/<repo>@<repo id> (gh api repos/<owner>/<repo>/actions/oidc/customization/sub)."
+  type        = string
+  default     = ""
+}
+
 variable "trusted_principal_arns" {
   description = "Who may assume the pipeline and analyst roles. Empty: any IAM principal of this account allowed to."
   type        = list(string)

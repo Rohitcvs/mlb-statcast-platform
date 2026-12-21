@@ -1,3 +1,5 @@
 # Copy to terraform.tfvars (gitignored). Terraform loads it automatically.
 budget_email      = "you@example.com"
 github_repository = "<owner>/<repo>"   # enables the OIDC role for terraform plan in pull requests
+# If `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` shows "use_immutable_subject": true:
+# github_subject_prefix = "repo:<owner>@<owner id>/<repo>@<repo id>"

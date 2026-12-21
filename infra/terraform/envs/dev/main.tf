@@ -81,16 +81,17 @@ module "catalog" {
 # ------------------------------------------------------------------------------------------------ IAM
 
 module "iam" {
-  source               = "../../modules/iam"
-  bronze_bucket_arn    = module.bronze.arn
-  warehouse_bucket_arn = module.warehouse.arn
-  results_bucket_arn   = module.athena_results.arn
-  state_bucket_arn     = "arn:aws:s3:::${local.state_bucket}"
-  state_key            = local.state_key
-  glue_database        = module.catalog.database_name
-  athena_workgroup_arn = module.catalog.workgroup_arn
-  budget_name          = local.budget_name
-  github_repository    = var.github_repository
+  source                = "../../modules/iam"
+  bronze_bucket_arn     = module.bronze.arn
+  warehouse_bucket_arn  = module.warehouse.arn
+  results_bucket_arn    = module.athena_results.arn
+  state_bucket_arn      = "arn:aws:s3:::${local.state_bucket}"
+  state_key             = local.state_key
+  glue_database         = module.catalog.database_name
+  athena_workgroup_arn  = module.catalog.workgroup_arn
+  budget_name           = local.budget_name
+  github_repository     = var.github_repository
+  github_subject_prefix = var.github_subject_prefix
 }
 
 # ------------------------------------------------------------------------------------------------ budget
